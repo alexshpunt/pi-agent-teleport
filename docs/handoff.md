@@ -125,6 +125,13 @@ readiness. It rejects a fallback or unavailable authentication and retains the s
 Only a durable commit releases its continuation and permits source retirement.
 A lost readiness reply does not override an already published commit.
 
+For an owned helper moving between cores visible to one Herdr App, the source
+prepares an ownership handoff. The committed arrival presents the private proof
+to orchestration, then writes an atomic ownership receipt. The source retires only
+after its controller verifies the receipt for the same arrival and Pi process. The
+owner follows the new address without claiming it again. The receipt does not rely
+on a second reply over the return channel.
+
 For a virtual model, Teleport verifies the virtual selection and its provider's
 authentication. The router can choose different physical models for later requests,
 so this check cannot establish credentials for every possible route.

@@ -27,9 +27,11 @@ export class UnknownRemoteOutcome extends Error {}
 
 export type ModelIdentity = { provider: string; id: string; thinkingLevel: ReturnType<import("@earendil-works/pi-coding-agent").ExtensionAPI["getThinkingLevel"]> };
 /** A private return channel, carried only in Teleport's mode-0600 state. */
-export type ReturnRoute = { socket: string; token: string; operationId: string; previous: string };
+export type ReturnRoute = { socket: string; token: string; operationId: string; previous: string; desktop?: boolean };
 /** A destination's exact persisted session and native Herdr pane. */
 export type ReadyIdentity = { operationId: string; fingerprint: string; sessionId: string; cwd: string; sessionFile: string; paneId: string; agentDir: string };
+/** Delegated helper ownership identity prepared before starting an arrival. */
+export type HelperBinding = { root: string; session: string; operationId: string; token: string };
 /** Plain data captured before retiring the source extension runtime. */
 export type RemoteMove = {
   id: string; host: string; path: string; machine: string; remoteSession: string;
@@ -38,6 +40,7 @@ export type RemoteMove = {
   fingerprint: string; remoteWorker: string; remoteAgentDir: string; localVersion: string; remoteVersion: string;
   localCommand?: string[]; remoteCommand?: string[]; remoteCore?: HerdrContext; remotePlatform?: NodeJS.Platform; desktop?: boolean; expectedModel: ModelIdentity; sourceBashHidden: boolean;
   placement?: ArrivalPlacement;
+  helperBinding?: HelperBinding;
 };
 
 /** An OpenSSH alias, optionally with a user: the only host form Teleport accepts. */
@@ -109,6 +112,9 @@ export function relocateSession(content: string, sessionId: string, cwd: string)
   for (const line of lines.slice(1)) JSON.parse(line);
   return `${[JSON.stringify({ ...header, cwd }), ...lines.slice(1)].join("\n")}\n`;
 }
+
+export const ownershipReceiptName = "ownership-ready.json";
+export type OwnershipReceipt = ReadyIdentity & { pid: number; bindingOperationId: string };
 
 /** Reject a stale extension, wrong session, or another pane before handoff commit. */
 export function validateReady(expected: ReadyIdentity, actual: ReadyIdentity & { pid: number }): void {

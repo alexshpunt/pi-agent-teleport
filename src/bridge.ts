@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { mergeMachineResources, prepareHerdrArrival, preserveHerdrSourceWorkspace, readState, writeState, type ArrivalPlacement, type TeleportState } from "./core.ts";
 import { assertHerdrContext, guardedLaunch, launchProgram, readHerdrPane, runCore, runHerdr, shellOwnsForeground, withOutput, type HerdrContext } from "./herdr.ts";
 import type { TeleportExecution } from "./output.ts";
-import { agentDirectory, arrivalGuardFile, requestController, MAX_PACKET, hasSessionProcess, qualifyLocation, relocateSession, runtimeFingerprint, runtimeRevision, UnknownRemoteOutcome, remoteNodeCommand, waitForForward, sshOptions, validateReady, type ReadyIdentity, type RemoteMove, type ReturnRoute, type ModelIdentity } from "./remote.ts";
+import { agentDirectory, arrivalGuardFile, requestController, MAX_PACKET, hasSessionProcess, qualifyLocation, relocateSession, runtimeFingerprint, runtimeRevision, UnknownRemoteOutcome, remoteNodeCommand, waitForForward, sshOptions, validateReady, ownershipReceiptName, type OwnershipReceipt, type ReadyIdentity, type RemoteMove, type ReturnRoute, type ModelIdentity } from "./remote.ts";
 
 import { runAppProxy } from "./app.ts";
 const implementation = runtimeFingerprint();
@@ -19,6 +19,7 @@ type Arrival = {
   expectedModel: ModelIdentity; sourcePlatform: NodeJS.Platform; sourceBashHidden: boolean;
   dormantSource?: { operationId: string; sessionFile: string; cwd: string; snapshot: string };
   placement?: ArrivalPlacement;
+  helperBinding?: import("./remote.ts").HelperBinding;
 };
 /** Accept only plain names from the other endpoint. */
 function validPlacement(value: unknown): ArrivalPlacement | undefined {
@@ -98,6 +99,7 @@ export function stageArrival(input: Arrival): Prepared {
   const cwd = realpathSync(input.path);
   if (!statSync(cwd).isDirectory()) throw new Error("The Teleport destination is not a directory.");
   const text = relocateSession(input.sessionText, input.sessionId, cwd);
+  if (input.helperBinding && (typeof input.helperBinding.root !== "string" || !input.helperBinding.root || input.helperBinding.session !== input.sessionId || typeof input.helperBinding.operationId !== "string" || !input.helperBinding.operationId || typeof input.helperBinding.token !== "string" || !input.helperBinding.token)) throw new Error("Invalid helper ownership binding.");
   const stateDir = join(agentDirectory(), "teleport", input.sessionId);
   const old = readState(stateDir);
   if (old.active && !old.active.cwd.startsWith("ssh://") && existsSync(old.active.sessionFile) && !retireAbandonedTranscript(stateDir, old.active.sessionFile)) {
@@ -131,7 +133,11 @@ export function stageArrival(input: Arrival): Prepared {
     state.history.push({ from: input.from, to: input.to, at: Date.now(), status: "completed", toHerdr: prepared.location });
     save(join(dir, "next-state.json"), state);
     if (appContext) save(appContext, input.connection);
-    save(handoff, { ...input.callback, ...identity(prepared), commitFile: join(dir, "committed.json"), execution: input.execution, expectedModel: input.expectedModel, sourcePlatform: input.sourcePlatform, sourceBashHidden: input.sourceBashHidden });
+    if (input.helperBinding) {
+      const { root, session, operationId } = input.helperBinding;
+      runCore(input.connection, ["label", prepared.location.paneId, `herdr.helper-root=${JSON.stringify({ root, session, operationId })}`]);
+    }
+    save(handoff, { ...input.callback, ...identity(prepared), commitFile: join(dir, "committed.json"), execution: input.execution, expectedModel: input.expectedModel, sourcePlatform: input.sourcePlatform, sourceBashHidden: input.sourceBashHidden, helperBinding: input.helperBinding });
     if (!program) runHerdr(input.connection, ["pane", "run", prepared.location.paneId, guardedLaunch(launch, join(dir, "exited.json"), launchEnv)]);
     return prepared;
   } catch (error) {
@@ -148,6 +154,37 @@ export function commitArrival(prepared: Prepared): void {
   const state = JSON.parse(readFileSync(join(prepared.dir, "next-state.json"), "utf8")) as TeleportState;
   writeState(prepared.stateDir, state);
   save(join(prepared.dir, "committed.json"), { ok: true });
+}
+
+type OwnershipObservation = { receipt?: OwnershipReceipt; exited: boolean };
+
+function ownershipStatus(dir: string): OwnershipObservation {
+  const receipt = join(dir, ownershipReceiptName);
+  return {
+    receipt: existsSync(receipt) ? JSON.parse(readFileSync(receipt, "utf8")) : undefined,
+    exited: existsSync(join(dir, "exited.json")),
+  };
+}
+
+/** A committed arrival proves ownership on disk; the return channel need not acknowledge that proof. */
+export async function confirmHelperOwnership(
+  expected: ReadyIdentity,
+  operationId: string,
+  pid: number | undefined,
+  observe: () => Promise<OwnershipObservation>,
+  pause = () => new Promise<void>((resolve) => setTimeout(resolve, 1_000)),
+): Promise<void> {
+  for (;;) {
+    const current = await observe().catch(() => undefined);
+    if (current?.receipt) {
+      validateReady(expected, current.receipt);
+      if (current.receipt.bindingOperationId !== operationId || current.receipt.pid !== pid)
+        throw new UnknownRemoteOutcome("The destination ownership receipt belongs to a different arrival.");
+      return;
+    }
+    if (current?.exited) throw new UnknownRemoteOutcome("The committed destination exited before confirming ownership.");
+    await pause();
+  }
 }
 
 /** Roll back only an uncommitted arrival that this controller prepared. */
@@ -308,6 +345,7 @@ function endpoint(action: string, input: any): any {
   if (action === "commit") { commitArrival(input); return { committed: true }; }
   if (action === "abort") { abortArrival(input); return { aborted: true }; }
   if (action === "status") return { committed: existsSync(join(input.dir, "committed.json")) };
+  if (action === "ownership-status") return ownershipStatus(input.dir);
   if (action === "alive") return { live: destinationAlive(input.location, input.pid) };
   if (action === "lookup") {
     if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(input.sessionId) || !/^[a-f0-9-]+$/.test(input.operationId)) throw new Error("Invalid handoff receipt identity.");
@@ -398,6 +436,14 @@ async function controller(config: string): Promise<void> {
   let destinationWatch: ReturnType<typeof setInterval> | undefined;
   let checkingDestination = false;
   const readyPids = new Map<string, number>();
+  async function awaitOwnership(arrival: Prepared, binding: import("./remote.ts").HelperBinding | undefined, remote: boolean): Promise<void> {
+    if (!binding) return;
+    await confirmHelperOwnership(identity(arrival), binding.operationId, readyPids.get(arrival.operationId), async () =>
+      remote
+        ? remoteEndpoint<OwnershipObservation>(move, "ownership-status", arrival)
+        : ownershipStatus(arrival.dir),
+    );
+  }
   const server = createServer((socket) => {
     let content = "";
     let received = false;
@@ -469,13 +515,14 @@ async function controller(config: string): Promise<void> {
           state, connection: returnConnection(move.herdr), callback: { socket: localSocket, token }, fingerprint: move.fingerprint,
           dormantSource: { operationId: move.id, sessionFile: move.sourceSession, cwd: move.sourceCwd, snapshot: move.sessionText },
           from: qualifyLocation(packet.cwd, move.host), to: qualifyLocation(move.sourceCwd, state.machine), execution: packet.execution, expectedModel: packet.expectedModel, piCommand: move.localCommand,
-          placement: packet.placement,
+          placement: packet.placement, helperBinding: packet.helperBinding,
           sourcePlatform: packet.sourcePlatform, sourceBashHidden: packet.sourceBashHidden === true,
         };
         arrival = stageArrival(input);
         await awaitReady(arrival, false);
         if (existsSync(move.sourceSession) && readFileSync(move.sourceSession, "utf8") !== move.sessionText) throw new UnknownRemoteOutcome("The retained source changed while returning. Inspect both sessions before activating a replacement.");
         commitArrival(arrival);
+        await awaitOwnership(arrival, input.helperBinding, false);
         if (existsSync(move.sourceSession)) {
           try {
             const source = runHerdr(move.herdr, ["pane", "process-info", "--pane", move.herdr.paneId]).process_info;
@@ -497,6 +544,7 @@ async function controller(config: string): Promise<void> {
         finishReturn(socket, input.to, packet.sourcePid);
       } catch (error) {
         if (arrival && existsSync(join(arrival.dir, "committed.json"))) {
+          if (packet.helperBinding) throw new UnknownRemoteOutcome("Return committed but ownership acknowledgement is unconfirmed. Keep the source idle and inspect the destination.");
           finishReturn(socket, qualifyLocation(move.sourceCwd, move.state.machine), packet.sourcePid, "Return committed; cleanup needs inspection.");
           return;
         }
@@ -621,7 +669,7 @@ async function controller(config: string): Promise<void> {
     const target = qualifyLocation(move.path, move.host);
     const state = structuredClone(move.state);
     state.machine = move.host;
-    state.returnRoute = { socket: reservation.socket, token, operationId: move.id, previous: source };
+    state.returnRoute = { socket: reservation.socket, token, operationId: move.id, previous: source, ...(move.desktop ? { desktop: true } : {}) };
     stageAttempted = true;
     const remoteConnection = move.herdr.backend === "app"
       ? move.desktop
@@ -631,7 +679,7 @@ async function controller(config: string): Promise<void> {
     outward = await remoteEndpoint<Prepared>(move, "stage", {
       operationId: move.id, sessionId: move.sessionId, sessionText: move.sessionText, path: move.path, sessionName: move.sessionName, sourcePlatform: process.platform, sourceBashHidden: move.sourceBashHidden,
       state, execution: move.execution, expectedModel: move.expectedModel, connection: remoteConnection, piCommand: move.remoteCommand, callback: { socket: reservation.socket, token }, fingerprint: move.fingerprint, sourceRevision: runtimeRevision(), from: source, to: target,
-      placement: move.placement,
+      placement: move.placement, helperBinding: move.helperBinding,
     } satisfies Arrival);
     save(join(dirname(config), "destination.json"), outward);
     await awaitReady(outward, true);
@@ -648,6 +696,7 @@ async function controller(config: string): Promise<void> {
       }
       if (!committed) throw error;
     }
+    await awaitOwnership(outward, move.helperBinding, true);
     const localState = readState(move.stateDir);
     delete localState.pendingRemote;
     localState.active = { cwd: target, sessionFile: outward.sessionFile, herdr: outward.location };
@@ -657,7 +706,9 @@ async function controller(config: string): Promise<void> {
     watchDestination();
   } catch (error) {
     if (committed) {
-      save(receipt, { ok: true, destination: qualifyLocation(move.path, move.host), warning: `Destination committed; local receipt update needs inspection: ${String(error)}` });
+      save(receipt, move.helperBinding
+        ? { ok: false, uncertain: true, error: `Destination committed; helper ownership needs inspection: ${String(error)}` }
+        : { ok: true, destination: qualifyLocation(move.path, move.host), warning: `Destination committed; local receipt update needs inspection: ${String(error)}` });
       return;
     }
     let failure = error;
