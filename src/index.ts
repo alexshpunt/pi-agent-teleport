@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SessionManager, SettingsManager, VERSION, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Text } from "@earendil-works/pi-tui";
 import { ownsExecution, registerTeleportOutput, type TeleportExecution, type TeleportOutcome } from "./output.ts";
 import { createManagedWorktree, preserveHerdrSourceWorkspace, readState, reconcileState, removeManagedWorktree, writeState, type ArrivalPlacement, type Resource } from "./core.ts";
-import { appConnection, assertHerdrContext, getHerdrContext, powershellCommand, powershellQuote, type HerdrContext } from "./herdr.ts";
+import { appConnection, assertHerdrContext, getHerdrContext, powershellCommand, powershellQuote, runCore, type HerdrContext } from "./herdr.ts";
 import { preflightSession, writeReadiness } from "./readiness.ts";
 import { folderReport, processToken, quitReport, writeFolderReport } from "./folder-report.ts";
 import { appPlacement, assertAppHost } from "./app.ts";
 import { StringEnum } from "./string-enum.ts";
-import { UnknownRemoteOutcome, agentDirectory, controllerAnswers, piCommand, type ModelIdentity, confirmArrival, extensionFile, parseTarget, probeRemote, qualifyLocation, remoteMachine, requestController, runtimeFingerprint, runtimeRevision, shellQuote as quote, startAppSourceCleanup, startRemoteMove, startSessionCleanup, workerFile } from "./remote.ts";
+import { UnknownRemoteOutcome, agentDirectory, controllerAnswers, ownershipReceiptName, type OwnershipReceipt, piCommand, type ModelIdentity, confirmArrival, extensionFile, parseTarget, probeRemote, qualifyLocation, remoteMachine, requestController, runtimeFingerprint, runtimeRevision, shellQuote as quote, startAppSourceCleanup, startRemoteMove, startSessionCleanup, workerFile } from "./remote.ts";
 
 /** Restore the destination's default local shell when the source could not expose it. */
 export function arrivalTools(source: string, destination: string, active: string[], available: Array<{ name: string; exposure?: string }>, settings: NonNullable<Parameters<typeof SettingsManager.inMemory>[0]>, sourceBashHidden = false): string[] {
@@ -72,6 +72,36 @@ async function scheduleSourceCleanup(pi: ExtensionAPI, context: HerdrContext, cw
 }
 
 export default function teleport(pi: ExtensionAPI) {
+  type OwnershipAPI = { version: 1; command(action: "prepare" | "abort" | "arrive", args: { operationId: string; token?: string }): Promise<{ root: string; token?: string } | null> };
+  function ownershipAPI(): OwnershipAPI | undefined {
+    let api: OwnershipAPI | undefined;
+    pi.events.emit("herdr:teleport-ownership", { provide(value: OwnershipAPI) { if (value?.version === 1) api = value; } });
+    return api;
+  }
+  async function prepareOwnership(operationId: string, session: string, context: HerdrContext, enabled: boolean) {
+    if (!enabled) return undefined;
+    const api = ownershipAPI();
+    if (!api) {
+      let terminal: any;
+      try { terminal = runCore(context, ["get", context.paneId, "--json"]); }
+      catch { throw new UnknownRemoteOutcome("Cannot verify helper ownership without the Herdr provider. Keep this session idle and inspect it before retrying."); }
+      if (terminal.labels?.["herdr.helper-owner"] !== undefined || terminal.labels?.["herdr.helper-root"] !== undefined) throw new UnknownRemoteOutcome("The helper ownership provider is unavailable. Keep this session idle and restore the Herdr integration before retrying.");
+      return undefined;
+    }
+    let result: { root: string; token?: string } | null;
+    try { result = await api.command("prepare", { operationId }); }
+    catch (error) { throw new UnknownRemoteOutcome(`Helper ownership preparation is unconfirmed: ${String(error)}`); }
+    if (result === null) return undefined;
+    if (typeof result?.root !== "string" || !result.root || typeof result.token !== "string" || !result.token) throw new UnknownRemoteOutcome("Helper ownership preparation returned an invalid result. Inspect the source before retrying.");
+    return { root: result.root, session, operationId, token: result.token };
+  }
+  async function abortOwnership(binding: import("./remote.ts").HelperBinding | undefined): Promise<void> {
+    if (!binding) return;
+    const api = ownershipAPI();
+    if (!api) throw new UnknownRemoteOutcome("Helper ownership provider disappeared; inspect the source before retrying.");
+    try { await api.command("abort", { operationId: binding.operationId }); }
+    catch (error) { throw new UnknownRemoteOutcome(`Helper ownership rollback is unconfirmed: ${String(error)}`); }
+  }
   const implementation = runtimeFingerprint();
   const publishOutcome = registerTeleportOutput(pi);
   const executions = new Map<string, TeleportExecution>();
@@ -155,16 +185,19 @@ export default function teleport(pi: ExtensionAPI) {
     const remote = probeRemote(host, path, implementation);
     const id = randomUUID();
     const state = readState(dir);
-    const move = { id, host, path, ...profile, sourceCwd: ctx.cwd, sourceSession: source, sourcePid: process.pid, sessionText, sessionId, execution, sessionName: ctx.sessionManager.getSessionName(), state, stateDir: dir, herdr, fingerprint: implementation, remoteWorker: remote.worker, remoteAgentDir: remote.agentDir, localVersion: VERSION, remoteVersion: remote.version, localCommand: piCommand(), remoteCommand: remote.command, remoteCore: remote.core, remotePlatform: remote.platform, sourceBashHidden: pi.getAllTools().some((tool) => tool.name === "bash" && tool.exposure === "hidden"), expectedModel: selectedModel(ctx), placement };
-    state.pendingRemote = { id, receipt: join(dir, "bridges", id, "result.json") };
-    writeState(dir, state);
-    // Keep the captured source state independent from the in-flight marker.
-    delete move.state.pendingRemote;
-    if (VERSION !== remote.version) notify(ctx, `Pi versions differ: ${VERSION} → ${remote.version}. Attempting the move without changing either installation.`);
+    const expectedModel = selectedModel(ctx);
+    const helperBinding = await prepareOwnership(id, sessionId, herdr, herdr.backend === "app" && !profile.desktop);
+    const move = { id, host, path, ...profile, helperBinding, sourceCwd: ctx.cwd, sourceSession: source, sourcePid: process.pid, sessionText, sessionId, execution, sessionName: ctx.sessionManager.getSessionName(), state, stateDir: dir, herdr, fingerprint: implementation, remoteWorker: remote.worker, remoteAgentDir: remote.agentDir, localVersion: VERSION, remoteVersion: remote.version, localCommand: piCommand(), remoteCommand: remote.command, remoteCore: remote.core, remotePlatform: remote.platform, sourceBashHidden: pi.getAllTools().some((tool) => tool.name === "bash" && tool.exposure === "hidden"), expectedModel, placement };
     try {
+      state.pendingRemote = { id, receipt: join(dir, "bridges", id, "result.json") };
+      writeState(dir, state);
+      // Keep the captured source state independent from the in-flight marker.
+      delete move.state.pendingRemote;
+      if (VERSION !== remote.version) notify(ctx, `Pi versions differ: ${VERSION} → ${remote.version}. Attempting the move without changing either installation.`);
       await startRemoteMove(move);
     } catch (error) {
       if (!(error instanceof UnknownRemoteOutcome)) {
+        await abortOwnership(helperBinding);
         const current = readState(dir);
         delete current.pendingRemote;
         writeState(dir, current);
@@ -183,19 +216,22 @@ export default function teleport(pi: ExtensionAPI) {
     if (!await controllerAnswers(state.returnRoute)) throw new Error(`The return route to ${state.returnRoute.previous} does not answer: its controller on that machine has exited, for example because Pi restarted here, or its SSH connection is down. Nothing moved. Use jump to move this session.`);
     const { source, sessionText } = snapshot(ctx);
     const id = randomUUID();
+    const expectedModel = selectedModel(ctx);
+    const helperBinding = await prepareOwnership(id, sessionId, herdr, herdr.backend === "app" && !state.returnRoute.desktop);
     const requests = join(dir, "return-requests");
-    mkdirSync(requests, { recursive: true, mode: 0o700 });
     const receipt = join(requests, `${id}.json`);
-    writeFileSync(receipt, JSON.stringify({ phase: "submitting", operationId: state.returnRoute.operationId }), { mode: 0o600, flag: "wx" });
-    state.pendingRemote = { id, receipt };
-    writeState(dir, state);
     let result: unknown;
     try {
-      result = await requestController(state.returnRoute, { action: "return", operationId: state.returnRoute.operationId, sessionText, execution, state, cwd: ctx.cwd, sourcePlatform: process.platform, sourceBashHidden: pi.getAllTools().some((tool) => tool.name === "bash" && tool.exposure === "hidden"), sourcePid: process.pid, expectedModel: selectedModel(ctx), sessionName: ctx.sessionManager.getSessionName(), placement: sourcePlacement(herdr) });
+      mkdirSync(requests, { recursive: true, mode: 0o700 });
+      writeFileSync(receipt, JSON.stringify({ phase: "submitting", operationId: state.returnRoute.operationId }), { mode: 0o600, flag: "wx" });
+      state.pendingRemote = { id, receipt };
+      writeState(dir, state);
+      result = await requestController(state.returnRoute, { action: "return", operationId: state.returnRoute.operationId, helperBinding, sessionText, execution, state, cwd: ctx.cwd, sourcePlatform: process.platform, sourceBashHidden: pi.getAllTools().some((tool) => tool.name === "bash" && tool.exposure === "hidden"), sourcePid: process.pid, expectedModel, sessionName: ctx.sessionManager.getSessionName(), placement: sourcePlacement(herdr) });
     } catch (error) {
       const uncertain = error instanceof UnknownRemoteOutcome;
       try { writeFileSync(receipt, JSON.stringify({ ok: false, uncertain, error: String(error) }), { mode: 0o600 }); } catch { /* The persisted pending marker still fences this source. */ }
       if (!uncertain) {
+        await abortOwnership(helperBinding);
         const current = readState(dir);
         delete current.pendingRemote;
         writeState(dir, current);
@@ -558,6 +594,13 @@ export default function teleport(pi: ExtensionAPI) {
         if (!arrivalExecution || !ownsExecution(ctx, arrivalExecution)) throw new Error("Teleport arrival does not own an execution on this session branch.");
         herdr = getHerdrContext();
         if (!herdr) throw new Error("Destination Pi is not running in its own native Herdr pane.");
+        if (handoff.helperBinding) {
+          const binding = handoff.helperBinding;
+          if (typeof binding.root !== "string" || !binding.root || binding.session !== sessionId || typeof binding.operationId !== "string" || !binding.operationId || typeof binding.token !== "string" || !binding.token) throw new Error("Invalid helper ownership binding.");
+          const terminal = runCore(herdr, ["get", herdr.paneId, "--json"]);
+          const label = JSON.parse(terminal.labels?.["herdr.helper-root"] ?? "null");
+          if (label?.root !== binding.root || label?.session !== binding.session || label?.operationId !== binding.operationId) throw new Error("Helper ownership label does not match the arrival.");
+        }
         const problem = await destinationProblem(ctx, handoff.expectedModel);
         if (problem) throw new Error(problem);
       } catch (error) {
@@ -570,15 +613,35 @@ export default function teleport(pi: ExtensionAPI) {
         ctx.shutdown();
         return;
       }
+      const ready = {
+        operationId: handoff.operationId, fingerprint: implementation,
+        sessionId, cwd: realpathSync(ctx.cwd), sessionFile: ctx.sessionManager.getSessionFile(), paneId: herdr.paneId, pid: process.pid, agentDir: agentDirectory(),
+      };
       try {
-        await confirmArrival(handoff, {
-          operationId: handoff.operationId, fingerprint: implementation,
-          sessionId, cwd: realpathSync(ctx.cwd), sessionFile: ctx.sessionManager.getSessionFile(), paneId: herdr.paneId, pid: process.pid, agentDir: agentDirectory(),
-        });
+        await confirmArrival(handoff, ready);
       } catch (error) {
         ctx.ui.notify(`Teleport arrival not committed: ${error instanceof Error ? error.message : String(error)}`, "error");
         ctx.shutdown();
         return;
+      }
+      if (handoff.helperBinding) {
+        // Only a committed arrival with authoritative ownership can continue.
+        // Publish that proof without requiring a second callback from the controller.
+        for (;;) {
+          try {
+            const api = ownershipAPI();
+            if (!api) throw new Error("Helper ownership provider is unavailable.");
+            const arrived = await api.command("arrive", { operationId: handoff.helperBinding.operationId, token: handoff.helperBinding.token });
+            if (!arrived || arrived.root !== handoff.helperBinding.root) throw new Error("Helper ownership arrived at a different root.");
+            const sessionFile = ready.sessionFile;
+            if (!sessionFile) throw new Error("The arriving helper no longer has a saved session.");
+            const receipt: OwnershipReceipt & { ok: true } = { ...ready, sessionFile, bindingOperationId: handoff.helperBinding.operationId, ok: true };
+            writeReadiness(join(dirname(handoff.commitFile), ownershipReceiptName), receipt);
+            break;
+          } catch {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          }
+        }
       }
     }
     const encodedContinuation = process.env.PI_TELEPORT_CONTINUATION;

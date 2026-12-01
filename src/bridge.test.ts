@@ -3,16 +3,16 @@ import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { abortArrival, assertReadyProcess, commitArrival, returnConnection, stageArrival, watchArrival } from "./bridge.ts";
+import { abortArrival, assertReadyProcess, commitArrival, confirmHelperOwnership, returnConnection, stageArrival, watchArrival } from "./bridge.ts";
 import { readState, writeState } from "./core.ts";
-import { runHerdr } from "./herdr.ts";
+import { runCore, runHerdr } from "./herdr.ts";
 import { runtimeFingerprint, UnknownRemoteOutcome } from "./remote.ts";
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
   return { ...actual, writeFileSync: vi.fn(actual.writeFileSync) };
 });
-vi.mock("./herdr.ts", async (original) => ({ ...await original<typeof import("./herdr.ts")>(), runHerdr: vi.fn() }));
+vi.mock("./herdr.ts", async (original) => ({ ...await original<typeof import("./herdr.ts")>(), runHerdr: vi.fn(), runCore: vi.fn(() => ({})) }));
 test("an unstable process snapshot is inconclusive, not a foreign process", () => {
   expect(() => assertReadyProcess({ shell_owns_foreground: false, foreground_processes: [] }, 42, "/source", "/source/session")).toThrow(UnknownRemoteOutcome);
   expect(() => assertReadyProcess({ shell_owns_foreground: false, foreground_processes: [{ pid: 99, cwd: "/source", argv: ["other"] }] }, 42, "/source", "/source/session")).toThrowError();
@@ -35,6 +35,26 @@ afterEach(async () => {
   if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
   fixtures.splice(0).forEach((path) => fs.rmSync(path, { recursive: true, force: true }));
+});
+
+// Recovery does not depend on the destination receiving an acknowledgement over the return channel.
+const ownershipIdentity = { operationId: "arrival", sessionId: "pi", fingerprint: "build", cwd: "/app", sessionFile: "/app/session.jsonl", paneId: "t9", agentDir: "/agent" };
+test("confirms committed ownership on the destination even when the first observation is lost", async () => {
+  let reads = 0;
+  const observe = async () => {
+    reads++;
+    if (reads === 1) throw new Error("fixture: SSH disconnected");
+    if (reads === 2) return { exited: false };
+    return { exited: false, receipt: { ...ownershipIdentity, pid: 12, bindingOperationId: "move" } };
+  };
+  await confirmHelperOwnership(ownershipIdentity, "move", 12, observe, async () => {});
+  expect(reads).toBe(3);
+});
+
+test("does not retire the source on the receipt of an unrelated arrival", async () => {
+  await expect(confirmHelperOwnership(ownershipIdentity, "move", 12, async () => ({
+    exited: false, receipt: { ...ownershipIdentity, pid: 99, bindingOperationId: "move" },
+  }))).rejects.toBeInstanceOf(Error);
 });
 
 function arrival(configure?: (input: Parameters<typeof stageArrival>[0], stateDir: string) => void) {
@@ -66,6 +86,29 @@ function arrival(configure?: (input: Parameters<typeof stageArrival>[0], stateDi
   const prepared = stageArrival(input);
   return { prepared, stateDir, previous };
 }
+
+test("a delegated arrival labels its exact session without exposing its private proof", () => {
+  const proof = "private-proof";
+  const { prepared } = arrival((input) => {
+    input.helperBinding = { root: "machine/t1", session: input.sessionId, operationId: "binding-op", token: proof };
+  });
+  const call = vi.mocked(runCore).mock.calls.find(([, args]) => args[0] === "label");
+  expect(call).toBeDefined();
+  const args = call![1];
+  expect(args[1]).toBe(prepared.location.paneId);
+  expect(JSON.parse(args[2].slice("herdr.helper-root=".length))).toEqual({ root: "machine/t1", session: prepared.sessionId, operationId: "binding-op" });
+  expect(args[2]).not.toContain(proof);
+  const handoff = JSON.parse(fs.readFileSync(join(prepared.dir, "handoff.json"), "utf8"));
+  expect(handoff.helperBinding.token).toBe(proof);
+  expect(fs.statSync(join(prepared.dir, "handoff.json")).mode & 0o777).toBe(0o600);
+  abortArrival(prepared);
+});
+
+test("a helper binding for another session cannot stage an arrival", () => {
+  expect(() => arrival((input) => {
+    input.helperBinding = { root: "machine/t1", session: "wrong", operationId: "binding-op", token: "private-proof" };
+  })).toThrow();
+});
 
 test("an asynchronous native observation confirms a command's exit without overlapping polls", async () => {
   vi.useFakeTimers();
