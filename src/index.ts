@@ -31,6 +31,9 @@ function serialize(ctx: ExtensionCommandContext, target: string): { source: stri
   const destination = manager.getSessionFile();
   if (!destination) throw new Error("Pi did not create a destination session.");
   const nextHeader = { ...structuredClone(header), cwd: target };
+  // Newer Pi versions (1.8) no longer create a folder's session directory when a session manager
+  // is created, and a folder where Pi never ran, such as a new worktree, has none.
+  mkdirSync(dirname(destination), { recursive: true });
   writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" });
   return { source, destination };
 }
