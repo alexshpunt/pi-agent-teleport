@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix a local `jump` into a folder where Pi never ran, such as a worktree that `create` just made, with Pi 1.8. The move failed with `ENOENT` on the new session file, because Pi no longer creates the folder's session directory itself, and the agent stayed in its old folder. Teleport now creates the directory.
+
 ## 0.2.13 - 2026-11-24
 
 - Start the destination Pi on Linux and macOS in its own foreground process group, so the terminal reports Pi, not the launch script, as its program. Herdr integrations treated the arriving Pi as a nested Pi and turned off `herdr:` resources, `replicate`, `subagent` and `agent` after a move. Ctrl+Z still returns the terminal to the shell, and `fg` resumes Pi.
