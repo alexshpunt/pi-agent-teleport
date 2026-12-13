@@ -392,9 +392,9 @@ export default function teleport(pi: ExtensionAPI) {
     description: [
       "Use teleport to move this persisted Pi session between local directories, Git worktrees, and remote machines.",
       "For remote moves, use jump with an ssh://MACHINE/absolute/directory target, then back to return through the recorded SSH channel. Remote moves require Herdr on both machines and the current Teleport installation on the destination. Do not change Pi versions to make a move.",
-      "Use Teleport whenever work needs to continue from another folder or repository; use create followed by jump when a feature or fix should be isolated in its own worktree. Create uses the repository of the current folder; jump into another repository first to create its worktree.",
-      "Use back to return, then remove to safely clean up a Teleport-owned worktree. Remove requires resourceId from create or history. Prefer this tool over shell cd because Teleport moves the active session and preserves its navigation history.",
-      "Local worktree operations use Git and leave Herdr panels unchanged. Local moves continue Pi in the current terminal.",
+      "Use create when a feature or fix should be isolated in its own worktree. Create uses the repository of the current folder.",
+      "Use back to return, then remove to safely clean up a Teleport-owned worktree. Remove requires resourceId from create or history.",
+      "Local worktree operations use Git and leave Herdr panels unchanged. Local moves are unavailable in Herdr-managed RPC sessions; use absolute paths and cwd instead.",
     ].join(" "),
     parameters: Type.Object({
       action: StringEnum(["jump", "back", "history", "create", "remove"] as const),
@@ -435,6 +435,12 @@ export default function teleport(pi: ExtensionAPI) {
         if (target.host && !getHerdrContext()) throw new Error("Remote Teleport requires Herdr on both machines. Local moves still work without Herdr.");
       }
       const state = readState(dir);
+      const previous = params.action === "back" ? state.history.at(-1)?.from : undefined;
+      const localDestination = params.action === "jump" ? params.target : previous && state.returnRoute?.previous !== previous ? previous : undefined;
+      if (ctx.mode === "rpc" && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid && localDestination) {
+        const target = parseTarget(localDestination, ctx.cwd, state.machine);
+        if (!target.host) throw new Error(`Local Teleport is unavailable in this Herdr-managed session; no move occurred. Work in ${target.path} by absolute paths and cwd.`);
+      }
       const current = qualifyLocation(ctx.cwd, state.machine);
       const destination = params.target ? parseTarget(params.target, ctx.cwd, state.machine) : undefined;
       const target = destination ? qualifyLocation(destination.path, destination.host ?? state.machine) : "previous location";

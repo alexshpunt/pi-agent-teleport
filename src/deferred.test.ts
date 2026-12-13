@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import teleport from "./index.ts";
-import { readState } from "./core.ts";
+import { readState, writeState } from "./core.ts";
 import { getHerdrContext } from "./herdr.ts";
 import { probeRemote, remoteMachine, startRemoteMove, UnknownRemoteOutcome } from "./remote.ts";
 import { preflightSession } from "./readiness.ts";
@@ -28,6 +28,7 @@ async function fixture() {
   const ctx = {
     model: { provider: "test", id: "model" },
     cwd: root,
+    mode: "rpc",
     sessionManager: { getSessionId: () => header.id, getHeader: () => header, getSessionFile: () => file, getSessionName: () => undefined, getEntries: () => entries, getBranch: () => entries },
     ui: { notify: vi.fn(), setStatus: vi.fn() }, isIdle: () => true, switchSession: vi.fn(async () => ({ cancelled: true })), shutdown: vi.fn(),
   };
@@ -53,10 +54,53 @@ async function fixture() {
     expect(receipt).toMatchObject({ details: { action: "jump", target, execution: { sessionId: "owned-session", toolCallId: "root", parentToolCallId: "root" } }, terminate: true });
     await commands.get("__teleport_internal").handler(command.split(" ")[1], ctx);
   }
-  return { ctx, file, entries, messages, queue, stateDir: join(root, "agent", "teleport", header.id) };
+  return { ctx, file, entries, messages, queue, tool: tool!, events, command: () => command, stateDir: join(root, "agent", "teleport", header.id) };
 }
 
+test.each(["jump", "back"] as const)("managed RPC refuses a local %s before queueing", async (action) => {
+  vi.stubEnv("PI_HERDR_RPC_OWNER", String(process.ppid));
+  const f = await fixture();
+  const target = join(root, "target");
+  mkdirSync(target);
+  if (action === "back") {
+    const state = readState(f.stateDir);
+    state.history.push({ from: target, to: root, at: 1, status: "completed" });
+    writeState(f.stateDir, state);
+  }
+  await f.events.get("tool_execution_start")!({ toolCallId: "root", toolName: "teleport" }, f.ctx);
+  await expect(f.tool.execute("root", { action, ...(action === "jump" ? { target } : {}) }, undefined, undefined, f.ctx as any)).rejects.toThrow(target);
+  await f.events.get("agent_settled")!({}, f.ctx);
+  expect(f.command()).toBe("");
+  expect(f.messages).toHaveLength(0);
+  expect(f.ctx.switchSession).not.toHaveBeenCalled();
+  expect(vi.mocked(preflightSession)).not.toHaveBeenCalled();
+});
+
+test("managed RPC preserves a recorded remote return route", async () => {
+  vi.stubEnv("PI_HERDR_RPC_OWNER", String(process.ppid));
+  const f = await fixture();
+  const previous = join(root, "previous");
+  const state = readState(f.stateDir);
+  state.history.push({ from: previous, to: root, at: 1, status: "completed" });
+  state.returnRoute = { previous, socket: "socket", token: "token", operationId: "operation" };
+  writeState(f.stateDir, state);
+  await f.events.get("tool_execution_start")!({ toolCallId: "root", toolName: "teleport" }, f.ctx);
+  const receipt = await f.tool.execute("root", { action: "back" }, undefined, undefined, f.ctx as any);
+  expect(receipt).toMatchObject({ terminate: true, details: { action: "back" } });
+});
+
+test.each(["tui", "unowned"] as const)("local moves remain available in %s sessions", async (kind) => {
+  vi.stubEnv("PI_HERDR_RPC_OWNER", String(kind === "tui" ? process.ppid : process.ppid + 1));
+  const f = await fixture();
+  if (kind === "tui") f.ctx.mode = "interactive";
+  const target = join(root, "target");
+  mkdirSync(target);
+  await f.queue(target);
+  expect(f.ctx.switchSession).toHaveBeenCalledOnce();
+});
+
 test.each([true, false])("an uncertain remote outcome keeps its fence and does not wake a competing model (%s)", async (uncertain) => {
+  vi.stubEnv("PI_HERDR_RPC_OWNER", String(process.ppid));
   vi.mocked(getHerdrContext).mockReturnValue({ paneId: "pane", workspaceId: "workspace", tabId: "tab", session: "test" });
   vi.mocked(remoteMachine).mockReturnValue({ machine: "worker", remoteSession: "worker-session" });
   vi.mocked(probeRemote).mockReturnValue({ fingerprint: "same", worker: "/remote/bridge.ts", agentDir: "/remote/agent", platform: "linux", version: "1.3.0", command: ["/usr/bin/node", "/remote/pi.js"], core: { backend: "app", session: "worker-session", workspaceId: "", tabId: "", paneId: "" } });
