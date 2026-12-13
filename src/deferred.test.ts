@@ -91,6 +91,8 @@ test("managed RPC preserves a recorded remote return route", async () => {
 
 test.each(["tui", "unowned"] as const)("local moves remain available in %s sessions", async (kind) => {
   vi.stubEnv("PI_HERDR_RPC_OWNER", String(kind === "tui" ? process.ppid : process.ppid + 1));
+  vi.stubEnv("PI_HERDR_TELEPORT_SOCKET", join(root, "inherited.sock"));
+  vi.stubEnv("PI_HERDR_TELEPORT_TOKEN", "inherited-token");
   const f = await fixture();
   if (kind === "tui") f.ctx.mode = "interactive";
   const target = join(root, "target");

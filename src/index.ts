@@ -477,7 +477,7 @@ export default function teleport(pi: ExtensionAPI) {
       const state = readState(dir);
       const previous = params.action === "back" ? state.history.at(-1)?.from : undefined;
       const localDestination = params.action === "jump" ? params.target : previous && state.returnRoute?.previous !== previous ? previous : undefined;
-      if (ctx.mode === "rpc" && (process.env.PI_HERDR_RPC_OWNER || process.env.PI_HERDR_TELEPORT_SOCKET || process.env.PI_HERDR_TELEPORT_TOKEN) && localDestination) {
+      if (ctx.mode === "rpc" && process.env.PI_HERDR_RPC_OWNER === String(process.ppid) && localDestination) {
         const target = parseTarget(localDestination, ctx.cwd, state.machine);
         if (!target.host && !brokerContext()) throw new Error(`Local Teleport is unavailable in this Herdr-managed session; no move occurred. Work in ${target.path} by absolute paths and cwd.`);
       }
