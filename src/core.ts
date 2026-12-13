@@ -10,7 +10,7 @@ export const STATE_VERSION = 1 as const;
 export type Location = { cwd: string; sessionFile: string; herdr?: HerdrLocation };
 export type HistoryEntry = { from: string; to: string; at: number; status: "completed" | "reconciled"; fromHerdr?: HerdrLocation; toHerdr?: HerdrLocation };
 export type Resource = { id: string; owner: "pi-agent-teleport"; kind: "git-worktree"; repo: string; path: string; branch: string; createdAt: number; machine?: string; herdr?: HerdrLocation & { parentWorkspaceId?: string } };
-export type Transition = { id: string; phase: "prepared" | "destination-started"; from: string; to: string; sourceSession: string; destinationSession: string; startedAt: number };
+export type Transition = { id: string; phase: "prepared" | "destination-started"; from: string; to: string; sourceSession: string; destinationSession: string; startedAt: number; broker?: { record: string; execution: import("./output.ts").TeleportExecution; expectedModel: import("./remote.ts").ModelIdentity } };
 export type TeleportState = { version: 1; active?: Location; history: HistoryEntry[]; resources: Record<string, Resource>; transition?: Transition; machine?: string; returnRoute?: ReturnRoute; pendingRemote?: { id: string; receipt: string } };
 
 const emptyState = (): TeleportState => ({ version: STATE_VERSION, history: [], resources: {} });
@@ -35,7 +35,7 @@ export function writeState(dir: string, state: TeleportState): void {
 /** Repair interrupted transitions using only files that can be observed safely. */
 export function reconcileState(dir: string): TeleportState {
   const state = readState(dir);
-  if (state.transition) {
+  if (state.transition && !state.transition.broker) {
     const t = state.transition;
     const destinationExists = existsSync(t.destinationSession);
     const sourceExists = existsSync(t.sourceSession);
