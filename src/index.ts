@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord, syncDirectory, type BrokerRecord, type BrokerRestartReply } from "./broker.ts";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { SessionManager, SettingsManager, VERSION, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -36,6 +37,17 @@ function serialize(ctx: ExtensionCommandContext, target: string): { source: stri
   mkdirSync(dirname(destination), { recursive: true });
   writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" });
   return { source, destination };
+}
+function syncSession(path: string): void {
+  const file = openSync(path, "r");
+  try { fsyncSync(file); } finally { closeSync(file); }
+  let directory = dirname(path);
+  while (true) {
+    syncDirectory(directory);
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
 }
 /** Build the detached command that closes only the source pane and waits for exit. */
 export function buildSourcePaneCleanup(paneId: string, sourcePid: number, _sessionFile: string, platform: NodeJS.Platform = process.platform): string {
@@ -262,6 +274,34 @@ export default function teleport(pi: ExtensionAPI) {
     const { source, destination } = serialize(ctx, target);
     let state = readState(dir);
     const transitionId = randomUUID();
+    const broker = ctx.mode === "rpc" ? brokerContext() : undefined;
+    if (broker) {
+      syncSession(source);
+      syncSession(destination);
+      const operation = createBrokerRecord(dir, { id: transitionId, source: { cwd: sourceCwd, session: source }, target: { cwd: target, session: destination } });
+      const previousTransition = state.transition;
+      state.transition = { id: transitionId, phase: "prepared", from: sourceCwd, to: target, sourceSession: source, destinationSession: destination, startedAt: Date.now(), broker: { record: operation.path, execution, expectedModel } };
+      const metadata = openSync(`${operation.path}.teleport.json`, "wx", 0o600);
+      try { writeFileSync(metadata, JSON.stringify(state.transition)); fsyncSync(metadata); } finally { closeSync(metadata); }
+      syncDirectory(dirname(operation.path));
+      writeState(dir, state);
+      // From this point the broker may stop this writer at any instant. Never
+      // append to the session, even when the response is lost.
+      let reply: BrokerRestartReply;
+      try { reply = await brokerRequest(broker, { op: "restart", record: operation.path }); }
+      catch (error) {
+        ctx.ui.notify(`Teleport outcome is unknown; inspect ${operation.path} before continuing: ${String(error)}`, "error");
+        await new Promise<void>(() => {});
+        return;
+      }
+      if (reply.accepted !== true) {
+        rmSync(destination, { force: true });
+        state = readState(dir); state.transition = previousTransition; writeState(dir, state);
+        throw new Error(reply.error || "The broker rejected Teleport.");
+      }
+      await new Promise<void>(() => {}); // The broker stops this Pi; no further writes.
+      return;
+    }
     state.transition = { id: transitionId, phase: "prepared", from: sourceCwd, to: target, sourceSession: source, destinationSession: destination, startedAt: Date.now() };
     writeState(dir, state);
 
@@ -394,7 +434,7 @@ export default function teleport(pi: ExtensionAPI) {
       "For remote moves, use jump with an ssh://MACHINE/absolute/directory target, then back to return through the recorded SSH channel. Remote moves require Herdr on both machines and the current Teleport installation on the destination. Do not change Pi versions to make a move.",
       "Use create when a feature or fix should be isolated in its own worktree. Create uses the repository of the current folder.",
       "Use back to return, then remove to safely clean up a Teleport-owned worktree. Remove requires resourceId from create or history.",
-      "Local worktree operations use Git and leave Herdr panels unchanged. Local moves are unavailable in Herdr-managed RPC sessions; use absolute paths and cwd instead.",
+      "Local worktree operations use Git and leave Herdr panels unchanged. Local moves in Herdr-managed RPC sessions require a supported Teleport broker; otherwise use absolute paths and cwd.",
     ].join(" "),
     parameters: Type.Object({
       action: StringEnum(["jump", "back", "history", "create", "remove"] as const),
@@ -437,9 +477,9 @@ export default function teleport(pi: ExtensionAPI) {
       const state = readState(dir);
       const previous = params.action === "back" ? state.history.at(-1)?.from : undefined;
       const localDestination = params.action === "jump" ? params.target : previous && state.returnRoute?.previous !== previous ? previous : undefined;
-      if (ctx.mode === "rpc" && Number(process.env.PI_HERDR_RPC_OWNER) === process.ppid && localDestination) {
+      if (ctx.mode === "rpc" && (process.env.PI_HERDR_RPC_OWNER || process.env.PI_HERDR_TELEPORT_SOCKET || process.env.PI_HERDR_TELEPORT_TOKEN) && localDestination) {
         const target = parseTarget(localDestination, ctx.cwd, state.machine);
-        if (!target.host) throw new Error(`Local Teleport is unavailable in this Herdr-managed session; no move occurred. Work in ${target.path} by absolute paths and cwd.`);
+        if (!target.host && !brokerContext()) throw new Error(`Local Teleport is unavailable in this Herdr-managed session; no move occurred. Work in ${target.path} by absolute paths and cwd.`);
       }
       const current = qualifyLocation(ctx.cwd, state.machine);
       const destination = params.target ? parseTarget(params.target, ctx.cwd, state.machine) : undefined;
@@ -520,6 +560,72 @@ export default function teleport(pi: ExtensionAPI) {
       return new Text(`${prefix} ${theme.fg("toolOutput", text)}`, 0, 0);
     },
   });
+  function requireMatchingRecord(record: BrokerRecord, t: import("./core.ts").Transition): void {
+    if (record.id !== t.id || record.source.cwd !== t.from || record.source.session !== t.sourceSession || record.target.cwd !== t.to || record.target.session !== t.destinationSession) throw new Error("Broker record does not match the Teleport transition; inspection required.");
+  }
+  function finishBrokerDelivery(ctx: ExtensionContext, id: string) {
+    const state = readState(dir);
+    const t = state.transition;
+    if (!t?.broker || t.id !== id) return;
+    const delivered = ctx.sessionManager.getBranch().some((entry) => entry.type === "custom_message" && ["pi-agent-teleport-continuation", "pi-agent-teleport-failure"].includes(entry.customType) && (entry.details as { brokerOperationId?: string } | undefined)?.brokerOperationId === id);
+    if (!delivered) return;
+    const record = readBrokerRecord(t.broker.record);
+    requireMatchingRecord(record, t);
+    if (record.state === "committed" && ctx.sessionManager.getSessionFile() === t.destinationSession) {
+      const session = openSync(t.destinationSession, "r");
+      try { fsyncSync(session); } finally { closeSync(session); }
+      rmSync(t.sourceSession, { force: true });
+    }
+    else if (record.state !== "failed" || ctx.sessionManager.getSessionFile() !== t.sourceSession) return;
+    // Retain the transition: broker recovery replays the same operation record.
+    // The branch entry remains the only continuation idempotency marker.
+  }
+  pi.on("message_end", (event, ctx) => {
+    if (event.message.role !== "custom") return;
+    const id = (event.message.details as { brokerOperationId?: string } | undefined)?.brokerOperationId;
+    if (id) setImmediate(() => {
+      try { finishBrokerDelivery(ctx, id); }
+      catch (error) { ctx.ui.notify(`Teleport source cleanup requires inspection: ${String(error)}`, "error"); }
+    });
+  });
+
+  async function beginBrokerArrival(ctx: ExtensionContext, recordPath: string) {
+    const broker = brokerContext();
+    const state = readState(dir);
+    const record = readBrokerRecord(recordPath);
+    const t = state.transition?.broker?.record === recordPath ? state.transition : JSON.parse(readFileSync(`${recordPath}.teleport.json`, "utf8")) as NonNullable<typeof state.transition>;
+    if (!broker || !t?.broker || t.broker.record !== recordPath) throw new Error("Missing broker or matching Teleport transition; inspection required.");
+    requireMatchingRecord(record, t);
+    const file = ctx.sessionManager.getSessionFile();
+    const target = file === t.destinationSession && realpathSync(ctx.cwd) === realpathSync(t.to);
+    const source = file === t.sourceSession && realpathSync(ctx.cwd) === realpathSync(t.from);
+    if (!target && !source) throw new Error("Broker arrival has an unexpected session or directory; inspection required.");
+    const problem = target ? await destinationProblem(ctx, t.broker.expectedModel) : undefined;
+    const request = problem ? { op: "abort" as const, record: recordPath, id: t.id, error: problem } : { op: "arrived" as const, record: recordPath, id: t.id };
+    // Flush the request before returning, but never await its reply here: the
+    // broker needs RPC readiness, which itself depends on session_start returning.
+    let sent!: () => void;
+    const requestSent = new Promise<void>((resolve) => { sent = resolve; });
+    const response = brokerRequest(broker, request, undefined, sent);
+    void response.then((reply) => {
+      if (problem) return;
+      const current = readBrokerRecord(recordPath);
+      requireMatchingRecord(current, t);
+      if ((target && (reply.committed !== true || current.state !== "committed")) || (source && (reply.committed !== false || current.state !== "failed"))) throw new Error("Broker response and durable outcome disagree; inspection required.");
+      const latest = readState(dir);
+      latest.transition = t;
+      latest.active = { cwd: ctx.cwd, sessionFile: file! };
+      if (target && !latest.history.some((entry) => entry.at === t.startedAt && entry.from === qualifyLocation(t.from, latest.machine) && entry.to === qualifyLocation(t.to, latest.machine))) latest.history.push({ from: qualifyLocation(t.from, latest.machine), to: qualifyLocation(t.to, latest.machine), at: t.startedAt, status: "completed" });
+      writeState(dir, latest);
+      const alreadyDelivered = ctx.sessionManager.getBranch().some((entry) => entry.type === "custom_message" && entry.customType === (target ? "pi-agent-teleport-continuation" : "pi-agent-teleport-failure") && (entry.details as { brokerOperationId?: string } | undefined)?.brokerOperationId === t.id);
+      if (alreadyDelivered) { finishBrokerDelivery(ctx, t.id); return; }
+      const failureReason = current.state === "failed" ? current.error : "The broker restored the source.";
+      const message = target ? `Agent teleported: ${t.from} → ${t.to}. Continue the original task from the destination. Do not repeat the teleport request.` : `Teleport failed: ${failureReason} Continue the original task from the source.`;
+      pi.sendMessage({ customType: target ? "pi-agent-teleport-continuation" : "pi-agent-teleport-failure", content: message, display: false, details: { brokerOperationId: t.id, outcome: { ...t.broker!.execution, status: target ? "completed" : "failed", text: message } satisfies TeleportOutcome } }, { triggerTurn: true, deliverAs: "followUp" });
+    }).catch((error) => { ctx.ui.notify(`Teleport outcome requires inspection: ${String(error)}`, "error"); ctx.shutdown(); });
+    await Promise.race([requestSent, response.then(() => undefined)]);
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     if (process.env.PI_TELEPORT_PREFLIGHT) return;
     const generation = ++reportGeneration;
@@ -527,6 +633,13 @@ export default function teleport(pi: ExtensionAPI) {
     executions.clear();
     sessionId = ctx.sessionManager.getSessionId();
     dir = dataDir(sessionId);
+    const brokerRecord = process.env.PI_HERDR_RPC_OWNER === String(process.ppid) ? process.env.PI_HERDR_TELEPORT_RECORD : undefined;
+    if (brokerRecord) {
+      delete process.env.PI_HERDR_TELEPORT_RECORD;
+      try { await beginBrokerArrival(ctx, brokerRecord); }
+      catch (error) { ctx.ui.notify(`Teleport arrival requires inspection: ${String(error)}`, "error"); ctx.shutdown(); }
+      return;
+    }
     if (ctx.mode !== "tui" || !process.stdout.isTTY) return;
     const env = { ...process.env };
     const token = await processToken(env);
@@ -564,7 +677,7 @@ export default function teleport(pi: ExtensionAPI) {
     },
   });
   pi.on("resources_discover", async (_event, ctx) => {
-    if (process.env.PI_TELEPORT_PREFLIGHT || process.env.PI_TELEPORT_HANDOFF || process.env.PI_TELEPORT_CONTINUATION) return;
+    if (process.env.PI_TELEPORT_PREFLIGHT || process.env.PI_TELEPORT_HANDOFF || process.env.PI_TELEPORT_CONTINUATION || (process.env.PI_HERDR_TELEPORT_RECORD && process.env.PI_HERDR_RPC_OWNER === String(process.ppid))) return;
     const localModel = process.env.PI_TELEPORT_LOCAL_MODEL;
     if (localModel) {
       const { sessionFile, expectedModel } = JSON.parse(localModel) as { sessionFile: string; expectedModel: ModelIdentity };
