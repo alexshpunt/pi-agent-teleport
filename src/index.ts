@@ -186,7 +186,14 @@ export default function teleport(pi: ExtensionAPI) {
     ctx.shutdown();
   }
 
+  function assertRemoteAvailable(): void {
+    if (process.env.PI_STEREO_SHARED_PANE === "1") {
+      throw new Error("Switch this pane to TUI to move it to another machine.");
+    }
+  }
+
   async function jumpRemote(ctx: ExtensionCommandContext, requested: string, path: string, execution: TeleportExecution) {
+    assertRemoteAvailable();
     let herdr = getHerdrContext();
     if (!herdr) throw new Error("Remote Teleport requires Herdr on both machines. Local moves still work without Herdr.");
     assertHerdrContext(herdr);
@@ -223,6 +230,7 @@ export default function teleport(pi: ExtensionAPI) {
   }
 
   async function returnRemote(ctx: ExtensionCommandContext, execution: TeleportExecution) {
+    assertRemoteAvailable();
     const state = readState(dir);
     if (!state.returnRoute) throw new Error("No remote return route is recorded.");
     const herdr = getHerdrContext();
@@ -469,6 +477,7 @@ export default function teleport(pi: ExtensionAPI) {
       if (params.action === "jump") {
         const state = readState(dir);
         const target = parseTarget(params.target!, ctx.cwd, state.machine);
+        if (target.host) assertRemoteAvailable();
         if (!target.host && !existsSync(target.path)) {
           throw new Error(`Directory does not exist: ${target.path}. Find the correct directory and retry teleport.`);
         }
@@ -476,6 +485,9 @@ export default function teleport(pi: ExtensionAPI) {
       }
       const state = readState(dir);
       const previous = params.action === "back" ? state.history.at(-1)?.from : undefined;
+      if (previous && (state.returnRoute?.previous === previous || parseTarget(previous, ctx.cwd, state.machine).host)) {
+        assertRemoteAvailable();
+      }
       const localDestination = params.action === "jump" ? params.target : previous && state.returnRoute?.previous !== previous ? previous : undefined;
       if (ctx.mode === "rpc" && process.env.PI_HERDR_RPC_OWNER === String(process.ppid) && localDestination) {
         const target = parseTarget(localDestination, ctx.cwd, state.machine);
