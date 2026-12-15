@@ -67,6 +67,10 @@ Print, JSON and RPC modes write nothing.
 
 ## Remote machines
 
+Shared Stereo View panes cannot move to another machine yet. Switch the pane to TUI before a remote move or remote return; local moves remain available.
+
+The shared pane launcher marks its Pi child with `PI_STEREO_SHARED_PANE=1`. This internal contract makes Teleport refuse remote `jump` and remote `back` before staging, because the remote bridge does not retire the shared-pane writer. Ordinary TUI Pi processes are not marked.
+
 ```text
 Move this session to ssh://buildbox/home/me/project, confirm where you are, then come back.
 ```
