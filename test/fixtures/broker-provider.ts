@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 
@@ -9,6 +10,7 @@ export default function brokerProvider(pi: ExtensionAPI) {
     name: "Broker test", baseUrl: "http://unused.invalid", apiKey: "local", api: "openai-completions",
     models: [{ id: process.env.BROKER_TEST_MISSING_MODEL ? "other-model" : "model", name: "model", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 }],
     streamSimple(model) {
+      if (process.env.BROKER_TEST_CALLS) appendFileSync(process.env.BROKER_TEST_CALLS, "call\n");
       const stream = createAssistantMessageEventStream();
       const move = !process.env.BROKER_TEST_RESUMED && calls++ === 0;
       const message: AssistantMessage = {

@@ -170,6 +170,66 @@ test("destination validation abort restores and continues the source", async () 
   expect(existsSync(record.source.session)).toBe(true);
 }, 90_000);
 
+test.each(["committed", "failed"] as const)("same-directory restart reports %s and delivers its continuation once", async (outcome) => {
+  const { source, env } = fixture();
+  const settings = join(root, "agent", "settings.json");
+  const config = JSON.parse(readFileSync(settings, "utf8"));
+  config.extensions.push(resolve("test/fixtures/restart-trigger.ts"));
+  writeFileSync(settings, JSON.stringify(config));
+  const resultFile = join(root, "result.json");
+  writeFileSync(resultFile, "", { mode: 0o600, flag: "wx" });
+  const socket = join(root, "broker.sock");
+  let recordPath: string | undefined;
+  let arrivals = 0;
+  server = createServer((connection) => {
+    let input = "";
+    connection.on("data", (chunk) => {
+      input += chunk.toString();
+      if (!input.includes("\n")) return;
+      const request = JSON.parse(input.split("\n")[0]);
+      if (request.op === "restart") {
+        recordPath = request.record;
+        connection.end(`${JSON.stringify({ accepted: true })}\n`);
+      } else {
+        arrivals++;
+        const record = JSON.parse(readFileSync(request.record, "utf8"));
+        writeFileSync(request.record, JSON.stringify({ ...record, state: outcome, ...(outcome === "failed" ? { error: "fixture failure" } : {}) }));
+        connection.end(`${JSON.stringify({ committed: outcome === "committed" })}\n`);
+      }
+    });
+  });
+  await new Promise<void>((done) => server!.listen(socket, done));
+  const brokerEnv = { ...env, BROKER_TEST_RESUMED: "1", BROKER_TEST_RESULT: resultFile, PI_HERDR_TELEPORT_SOCKET: socket, PI_HERDR_TELEPORT_TOKEN: "test-token" };
+  const first = launch(source, brokerEnv);
+  first.send({ type: "prompt", message: "Prepare the session." });
+  await until(() => first.output().includes('"type":"agent_end"') ? true : undefined, `idle session; stderr=${first.errors()}`);
+  first.send({ type: "prompt", message: "/test-restart" });
+  const path = await until(() => recordPath, `restart request; stderr=${first.errors()}`);
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  expect(record.source.cwd).toBe(source);
+  expect(record.target.cwd).toBe(source);
+  expect(record.target.session).not.toBe(record.source.session);
+  first.child.kill("SIGKILL");
+  await new Promise<void>((done) => first.child.once("exit", () => done()));
+  const endpoint = outcome === "committed" ? record.target : record.source;
+  const calls = join(root, "restart-model-calls");
+  const arrivalEnv = { ...brokerEnv, PI_HERDR_TELEPORT_RECORD: path, BROKER_TEST_CALLS: calls };
+  const resumed = launch(source, arrivalEnv, endpoint.session);
+  const result = await until(() => { const value = readFileSync(resultFile, "utf8"); return value ? JSON.parse(value) : undefined; }, `restart result; stderr=${resumed.errors()}`);
+  expect(result).toMatchObject({ requestId: "fixture-request", ok: outcome === "committed", beforeVersion: expect.any(String) });
+  if (outcome === "committed") expect(result.afterVersion).toEqual(expect.any(String));
+  await until(() => readFileSync(endpoint.session, "utf8").includes('"brokerOperationId"') ? true : undefined, "continuation");
+  await until(() => existsSync(calls) && readFileSync(calls, "utf8").split("\n").filter(Boolean).length === 1 ? true : undefined, "continuation model call");
+  resumed.child.kill("SIGKILL");
+  await new Promise<void>((done) => resumed.child.once("exit", () => done()));
+  const replay = launch(source, arrivalEnv, endpoint.session);
+  await until(() => arrivals === 2 ? true : undefined, `replay; stderr=${replay.errors()}`);
+  await new Promise((done) => setTimeout(done, 300));
+  const entries = readFileSync(endpoint.session, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  expect(entries.filter((entry) => entry.type === "custom_message" && entry.details?.brokerOperationId === record.id)).toHaveLength(1);
+  expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(1);
+}, 90_000);
+
 test("an unsupported RPC owner refuses a local move without a broker", async () => {
   const { source, target, env } = fixture();
   const process = launch(source, env);
