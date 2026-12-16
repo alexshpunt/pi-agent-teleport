@@ -170,7 +170,9 @@ test("destination validation abort restores and continues the source", async () 
   expect(existsSync(record.source.session)).toBe(true);
 }, 90_000);
 
-test.each(["committed", "failed"] as const)("same-directory restart reports %s and delivers its continuation once", async (outcome) => {
+test.each([
+  ["committed", false], ["failed", false], ["committed", true], ["failed", true],
+] as const)("same-directory restart reports %s (discard: %s) and delivers its continuation once", async (outcome, discard) => {
   const { source, env } = fixture();
   const settings = join(root, "agent", "settings.json");
   const config = JSON.parse(readFileSync(settings, "utf8"));
@@ -199,7 +201,7 @@ test.each(["committed", "failed"] as const)("same-directory restart reports %s a
     });
   });
   await new Promise<void>((done) => server!.listen(socket, done));
-  const brokerEnv = { ...env, BROKER_TEST_RESUMED: "1", BROKER_TEST_RESULT: resultFile, PI_HERDR_TELEPORT_SOCKET: socket, PI_HERDR_TELEPORT_TOKEN: "test-token" };
+  const brokerEnv = { ...env, BROKER_TEST_RESUMED: "1", BROKER_TEST_RESULT: resultFile, BROKER_TEST_DISCARD: discard ? "1" : "0", PI_HERDR_TELEPORT_SOCKET: socket, PI_HERDR_TELEPORT_TOKEN: "test-token" };
   const first = launch(source, brokerEnv);
   first.send({ type: "prompt", message: "Prepare the session." });
   await until(() => first.output().includes('"type":"agent_end"') ? true : undefined, `idle session; stderr=${first.errors()}`);
@@ -215,10 +217,14 @@ test.each(["committed", "failed"] as const)("same-directory restart reports %s a
   const calls = join(root, "restart-model-calls");
   const arrivalEnv = { ...brokerEnv, PI_HERDR_TELEPORT_RECORD: path, BROKER_TEST_CALLS: calls };
   const resumed = launch(source, arrivalEnv, endpoint.session);
-  const result = await until(() => { const value = readFileSync(resultFile, "utf8"); return value ? JSON.parse(value) : undefined; }, `restart result; stderr=${resumed.errors()}`);
-  expect(result).toMatchObject({ requestId: "fixture-request", ok: outcome === "committed", beforeVersion: expect.any(String) });
-  if (outcome === "committed") expect(result.afterVersion).toEqual(expect.any(String));
   await until(() => readFileSync(endpoint.session, "utf8").includes('"brokerOperationId"') ? true : undefined, "continuation");
+  if (discard) {
+    expect(existsSync(resultFile)).toBe(false);
+  } else {
+    const result = JSON.parse(readFileSync(resultFile, "utf8"));
+    expect(result).toMatchObject({ requestId: "fixture-request", ok: outcome === "committed", beforeVersion: expect.any(String) });
+    if (outcome === "committed") expect(result.afterVersion).toEqual(expect.any(String));
+  }
   await until(() => existsSync(calls) && readFileSync(calls, "utf8").split("\n").filter(Boolean).length === 1 ? true : undefined, "continuation model call");
   resumed.child.kill("SIGKILL");
   await new Promise<void>((done) => resumed.child.once("exit", () => done()));
