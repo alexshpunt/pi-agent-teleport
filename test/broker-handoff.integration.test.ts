@@ -194,7 +194,7 @@ test.each(["committed", "failed"] as const)("same-directory restart reports %s a
         arrivals++;
         const record = JSON.parse(readFileSync(request.record, "utf8"));
         writeFileSync(request.record, JSON.stringify({ ...record, state: outcome, ...(outcome === "failed" ? { error: "fixture failure" } : {}) }));
-        connection.end(`${JSON.stringify({ committed: outcome === "committed" })}\n`);
+        connection.end(`${JSON.stringify(outcome === "committed" ? { committed: true } : { committed: false, error: "fixture failure" })}\n`);
       }
     });
   });
