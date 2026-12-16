@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createServer } from "node:net";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import teleport from "./index.ts";
 import { clearedFolderReport, folderReport, launchFolder, quitReport, sameFolder, writeFolderReport } from "./folder-report.ts";
 
@@ -115,6 +115,7 @@ afterEach(() => {
 function hooks() {
   const events = new Map<string, Function[]>();
   teleport({
+    events: createEventBus(),
     on: (name: string, fn: Function) => events.set(name, [...events.get(name) ?? [], fn]),
     registerCommand: () => {}, registerTool: () => {}, registerEntryRenderer: () => {}, registerMessageRenderer: () => {},
   } as unknown as ExtensionAPI);

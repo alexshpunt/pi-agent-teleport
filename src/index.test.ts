@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { prepareHerdrDestination, preserveHerdrSourceWorkspace, writeState } from "./core.ts";
 import { runHerdr, isHerdrShell, type HerdrContext } from "./herdr.ts";
 import teleport, { buildSourcePaneCleanup, formatRemovedWorktree } from "./index.ts";
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 vi.mock("./herdr.ts", async (original) => ({
   ...await original<typeof import("./herdr.ts")>(),
@@ -158,7 +158,7 @@ describe("Herdr handoff", () => {
 
 test("the visible move retains its source while the current directory changes", () => {
   let renderCall: ToolDefinition["renderCall"];
-  teleport({ registerTool: (definition: ToolDefinition) => { renderCall = definition.renderCall; },
+  teleport({ events: createEventBus(), registerTool: (definition: ToolDefinition) => { renderCall = definition.renderCall; },
     registerCommand: () => {}, registerEntryRenderer: () => {}, on: () => {} } as unknown as ExtensionAPI);
   const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as Parameters<NonNullable<ToolDefinition["renderCall"]>>[1];
   const context = { cwd: "/source" } as Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
@@ -173,7 +173,7 @@ test("a move being resumed still renders its original source in a rebuilt compon
   vi.stubEnv("PI_CODING_AGENT_DIR", root);
   try {
     let renderCall: ToolDefinition["renderCall"];
-    teleport({ registerTool: (definition: ToolDefinition) => { renderCall = definition.renderCall; },
+    teleport({ events: createEventBus(), registerTool: (definition: ToolDefinition) => { renderCall = definition.renderCall; },
       registerCommand: () => {}, registerEntryRenderer: () => {}, on: () => {} } as unknown as ExtensionAPI);
     vi.stubEnv("PI_TELEPORT_LOCAL_MODEL", JSON.stringify({ stateDir: resolve(root, "teleport/fixture") }));
     writeState(resolve(root, "teleport/fixture"), { version: 1, history: [], resources: {}, transition: {
@@ -190,6 +190,7 @@ describe("worktree removal output", () => {
   test("does not call a removed history entry a missing argument after session reload", () => {
     let renderCall: ToolDefinition["renderCall"];
     teleport({
+      events: createEventBus(),
       registerTool: (definition: ToolDefinition) => { renderCall = definition.renderCall; },
       registerCommand: () => {},
       registerEntryRenderer: () => {},
