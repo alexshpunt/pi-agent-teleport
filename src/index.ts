@@ -270,7 +270,7 @@ export default function teleport(pi: ExtensionAPI) {
     if ((result as { cleanupScheduled?: boolean })?.cleanupScheduled === true) ctx.shutdown();
     else await retireSource(ctx, source, herdr, state.returnRoute);
   }
-  type RestartRequest = { requestId: string; resultFile: string; beforeVersion: string };
+  type RestartRequest = { requestId: string; resultFile: string; beforeVersion: string; discardResult?: boolean };
   function writeRestartResult(request: RestartRequest, result: { ok: true; afterVersion: string } | { ok: false; error: string }): void {
     const temporary = `${request.resultFile}.${randomUUID()}.tmp`;
     writeFileSync(temporary, JSON.stringify({ requestId: request.requestId, beforeVersion: request.beforeVersion, ...result }), { mode: 0o600, flag: "wx" });
@@ -689,7 +689,8 @@ export default function teleport(pi: ExtensionAPI) {
       writeState(dir, latest);
       const failureReason = current.state === "failed" ? current.error : "The broker restored the source.";
       const restart = t.broker!.restart;
-      if (restart && existsSync(restart.resultFile)) writeRestartResult(restart, target ? { ok: true, afterVersion: VERSION } : { ok: false, error: failureReason });
+      if (restart?.discardResult) rmSync(restart.resultFile, { force: true });
+      else if (restart && existsSync(restart.resultFile)) writeRestartResult(restart, target ? { ok: true, afterVersion: VERSION } : { ok: false, error: failureReason });
       const alreadyDelivered = ctx.sessionManager.getBranch().some((entry) => entry.type === "custom_message" && entry.customType === (target ? "pi-agent-teleport-continuation" : "pi-agent-teleport-failure") && (entry.details as { brokerOperationId?: string } | undefined)?.brokerOperationId === t.id);
       if (alreadyDelivered) { finishBrokerDelivery(ctx, t.id); return; }
       const message = restart
