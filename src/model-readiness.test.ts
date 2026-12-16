@@ -5,7 +5,7 @@ import { getHerdrContext, runCore } from "./herdr.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import teleport from "./index.ts";
 import { extensionFile } from "./remote.ts";
 
@@ -24,7 +24,7 @@ test("a helper arrival rejects a pane label for another operation before readine
   vi.mocked(runCore).mockReturnValue({ labels: { "herdr.helper-root": JSON.stringify({ root: "machine/t1", session: "session", operationId: "wrong" }) } });
   const ctx = { sessionManager: { getSessionId: () => "session", getBranch: () => [{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call" }] } }] }, ui: { notify: vi.fn() }, shutdown: vi.fn() };
   try {
-    teleport({ on: () => {}, registerCommand: (name: string, definition: unknown) => commands.set(name, definition), registerTool: () => {}, registerEntryRenderer: () => {}, getAllTools: () => [{ name: "teleport", sourceInfo: { path: extensionFile } }] } as unknown as ExtensionAPI);
+    teleport({ events: createEventBus(), on: () => {}, registerCommand: (name: string, definition: unknown) => commands.set(name, definition), registerTool: () => {}, registerEntryRenderer: () => {}, getAllTools: () => [{ name: "teleport", sourceInfo: { path: extensionFile } }] } as unknown as ExtensionAPI);
     await commands.get("__teleport_arrival").handler("", ctx);
     expect(packets).toHaveLength(1);
     expect(packets[0]).toMatchObject({ action: "failed", operationId: "arrival" });
@@ -46,7 +46,7 @@ test("a startup probe rejects a different fallback model before declaring readin
     sessionManager: { getSessionFile: () => "/owned/session.jsonl" },
   };
   try {
-    teleport({ on: (name: string, fn: Function) => events.set(name, fn), registerCommand: (name: string, definition: unknown) => commands.set(name, definition), registerTool: () => {}, registerEntryRenderer: () => {}, getAllTools: () => [{ name: "teleport", sourceInfo: { path: extensionFile } }] } as unknown as ExtensionAPI);
+    teleport({ events: createEventBus(), on: (name: string, fn: Function) => events.set(name, fn), registerCommand: (name: string, definition: unknown) => commands.set(name, definition), registerTool: () => {}, registerEntryRenderer: () => {}, getAllTools: () => [{ name: "teleport", sourceInfo: { path: extensionFile } }] } as unknown as ExtensionAPI);
     await commands.get("__teleport_arrival").handler("", ctx);
     const result = JSON.parse(readFileSync(receipt, "utf8"));
     expect(result.ok).toBe(false);
@@ -69,7 +69,7 @@ test("a remote arrival with a fallback model reports failure and shuts down with
   vi.mocked(getHerdrContext).mockReturnValue({ workspaceId: "space", tabId: "tab", paneId: "pane", session: "test" });
   const ctx = { model: { provider: "writer", id: "writer" }, modelRegistry: { find: vi.fn(), getApiKeyAndHeaders: vi.fn() }, sessionManager: { getSessionId: () => "session", getBranch: () => [{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "call" }] } }] }, ui: { notify: vi.fn() }, shutdown: vi.fn() };
   try {
-    teleport({ on: (name: string, fn: Function) => events.set(name, fn), registerCommand: (name: string, definition: unknown) => commands.set(name, definition), registerTool: () => {}, registerEntryRenderer: () => {}, getAllTools: () => [{ name: "teleport", sourceInfo: { path: extensionFile } }] } as unknown as ExtensionAPI);
+    teleport({ events: createEventBus(), on: (name: string, fn: Function) => events.set(name, fn), registerCommand: (name: string, definition: unknown) => commands.set(name, definition), registerTool: () => {}, registerEntryRenderer: () => {}, getAllTools: () => [{ name: "teleport", sourceInfo: { path: extensionFile } }] } as unknown as ExtensionAPI);
     await commands.get("__teleport_arrival").handler("", ctx);
     expect(packet).toMatchObject({ action: "failed", operationId: "owned", token: "test-token" });
     expect(ctx.shutdown).toHaveBeenCalledOnce();

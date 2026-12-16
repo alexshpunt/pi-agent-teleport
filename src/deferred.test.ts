@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import teleport from "./index.ts";
 import { readState, writeState } from "./core.ts";
 import { getHerdrContext } from "./herdr.ts";
@@ -33,6 +33,7 @@ async function fixture() {
     ui: { notify: vi.fn(), setStatus: vi.fn() }, isIdle: () => true, switchSession: vi.fn(async () => ({ cancelled: true })), shutdown: vi.fn(),
   };
   teleport({
+    events: createEventBus(),
     on: (name: string, fn: Function) => {
       const previous = events.get(name);
       events.set(name, previous ? (...args: any[]) => { previous(...args); return fn(...args); } : fn);
