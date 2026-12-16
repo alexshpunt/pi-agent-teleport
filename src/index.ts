@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord, syncDirectory, type BrokerRecord, type BrokerRestartReply } from "./broker.ts";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { SessionManager, SettingsManager, VERSION, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -23,7 +23,7 @@ export function arrivalTools(source: string, destination: string, active: string
   return [...active, "bash"];
 }
 function dataDir(sessionId: string): string { return join(process.env.PI_CODING_AGENT_DIR ?? join(process.env.HOME ?? homedir(), ".pi", "agent"), "teleport", sessionId); }
-function serialize(ctx: ExtensionCommandContext, target: string): { source: string; destination: string } {
+function serialize(ctx: ExtensionContext, target: string): { source: string; destination: string } {
   const source = ctx.sessionManager.getSessionFile();
   const header = ctx.sessionManager.getHeader();
   if (!source || !header) throw new Error("Teleport requires a persisted Pi session.");
@@ -270,6 +270,64 @@ export default function teleport(pi: ExtensionAPI) {
     if ((result as { cleanupScheduled?: boolean })?.cleanupScheduled === true) ctx.shutdown();
     else await retireSource(ctx, source, herdr, state.returnRoute);
   }
+  type RestartRequest = { requestId: string; resultFile: string; beforeVersion: string; discardResult?: boolean };
+  function writeRestartResult(request: RestartRequest, result: { ok: true; afterVersion: string } | { ok: false; error: string }): void {
+    const temporary = `${request.resultFile}.${randomUUID()}.tmp`;
+    writeFileSync(temporary, JSON.stringify({ requestId: request.requestId, beforeVersion: request.beforeVersion, ...result }), { mode: 0o600, flag: "wx" });
+    renameSync(temporary, request.resultFile);
+    syncDirectory(dirname(request.resultFile));
+  }
+
+  let restartContext: ExtensionContext | undefined;
+  let restarting = false;
+  pi.events.on("teleport:restart-api", (data) => {
+    const event = data as { provide(api: { version: 1; restart(request: RestartRequest): Promise<void> }): void };
+    event.provide({ version: 1, restart: async (request) => {
+      if (restarting) throw new Error("A restart is already in progress.");
+      const ctx = restartContext;
+      if (!ctx || ctx.mode !== "rpc" || !brokerContext()) throw new Error("Restart requires an active broker-managed RPC session.");
+      if (!request.requestId || !request.resultFile || !lstatSync(request.resultFile).isFile()) throw new Error("Restart requires a pre-created regular result file and request ID.");
+      restarting = true;
+      try { await restartInPlace(ctx, { ...request, beforeVersion: VERSION }); }
+      catch (error) {
+        restarting = false;
+        throw error;
+      }
+    } });
+  });
+
+  async function restartInPlace(ctx: ExtensionContext, restart: RestartRequest): Promise<void> {
+    const broker = brokerContext();
+    if (!broker) throw new Error("Restart broker is unavailable.");
+    const cwd = realpathSync(ctx.cwd);
+    const expectedModel = selectedModel(ctx);
+    const { source, destination } = serialize(ctx, cwd);
+    syncSession(source);
+    syncSession(destination);
+    const id = randomUUID();
+    const operation = createBrokerRecord(dir, { id, source: { cwd: ctx.cwd, session: source }, target: { cwd, session: destination } });
+    let state = readState(dir);
+    const previousTransition = state.transition;
+    state.transition = { id, phase: "prepared", from: ctx.cwd, to: cwd, sourceSession: source, destinationSession: destination, startedAt: Date.now(), broker: { record: operation.path, restart, expectedModel } };
+    const metadata = openSync(`${operation.path}.teleport.json`, "wx", 0o600);
+    try { writeFileSync(metadata, JSON.stringify(state.transition)); fsyncSync(metadata); } finally { closeSync(metadata); }
+    syncDirectory(dirname(operation.path));
+    writeState(dir, state);
+    let reply: BrokerRestartReply;
+    try { reply = await brokerRequest(broker, { op: "restart", record: operation.path }); }
+    catch (error) {
+      ctx.ui.notify(`Restart outcome is unknown; inspect ${operation.path}: ${String(error)}`, "error");
+      await new Promise<void>(() => {});
+      return;
+    }
+    if (!reply.accepted) {
+      rmSync(destination, { force: true });
+      state = readState(dir); state.transition = previousTransition; writeState(dir, state);
+      throw new Error(reply.error || "The broker rejected restart.");
+    }
+    await new Promise<void>(() => {});
+  }
+
   async function jump(ctx: ExtensionCommandContext, rawTarget: string, execution: TeleportExecution) {
     const sourceCwd = ctx.cwd;
     const currentState = readState(dir);
@@ -627,19 +685,27 @@ export default function teleport(pi: ExtensionAPI) {
       const latest = readState(dir);
       latest.transition = t;
       latest.active = { cwd: ctx.cwd, sessionFile: file! };
-      if (target && !latest.history.some((entry) => entry.at === t.startedAt && entry.from === qualifyLocation(t.from, latest.machine) && entry.to === qualifyLocation(t.to, latest.machine))) latest.history.push({ from: qualifyLocation(t.from, latest.machine), to: qualifyLocation(t.to, latest.machine), at: t.startedAt, status: "completed" });
+      if (target && !t.broker!.restart && !latest.history.some((entry) => entry.at === t.startedAt && entry.from === qualifyLocation(t.from, latest.machine) && entry.to === qualifyLocation(t.to, latest.machine))) latest.history.push({ from: qualifyLocation(t.from, latest.machine), to: qualifyLocation(t.to, latest.machine), at: t.startedAt, status: "completed" });
       writeState(dir, latest);
+      const failureReason = current.state === "failed" ? current.error : "The broker restored the source.";
+      const restart = t.broker!.restart;
+      if (restart?.discardResult) rmSync(restart.resultFile, { force: true });
+      else if (restart && existsSync(restart.resultFile)) writeRestartResult(restart, target ? { ok: true, afterVersion: VERSION } : { ok: false, error: failureReason });
       const alreadyDelivered = ctx.sessionManager.getBranch().some((entry) => entry.type === "custom_message" && entry.customType === (target ? "pi-agent-teleport-continuation" : "pi-agent-teleport-failure") && (entry.details as { brokerOperationId?: string } | undefined)?.brokerOperationId === t.id);
       if (alreadyDelivered) { finishBrokerDelivery(ctx, t.id); return; }
-      const failureReason = current.state === "failed" ? current.error : "The broker restored the source.";
-      const message = target ? `Agent teleported: ${t.from} → ${t.to}. Continue the original task from the destination. Do not repeat the teleport request.` : `Teleport failed: ${failureReason} Continue the original task from the source.`;
-      pi.sendMessage({ customType: target ? "pi-agent-teleport-continuation" : "pi-agent-teleport-failure", content: message, display: false, details: { brokerOperationId: t.id, outcome: { ...t.broker!.execution, status: target ? "completed" : "failed", text: message } satisfies TeleportOutcome } }, { triggerTurn: true, deliverAs: "followUp" });
+      const message = restart
+        ? target ? `Pi restarted (${restart.beforeVersion} → ${VERSION}). Continue the original task.` : `Pi restart failed: ${failureReason} Continue the original task.`
+        : target ? `Agent teleported: ${t.from} → ${t.to}. Continue the original task from the destination. Do not repeat the teleport request.` : `Teleport failed: ${failureReason} Continue the original task from the source.`;
+      const execution = t.broker!.execution;
+      const outcome = execution ? { ...execution, status: target ? "completed" as const : "failed" as const, text: message } satisfies TeleportOutcome : undefined;
+      pi.sendMessage({ customType: target ? "pi-agent-teleport-continuation" : "pi-agent-teleport-failure", content: message, display: false, details: { brokerOperationId: t.id, outcome } }, { triggerTurn: true, deliverAs: "followUp" });
     }).catch((error) => { ctx.ui.notify(`Teleport outcome requires inspection: ${String(error)}`, "error"); ctx.shutdown(); });
     await Promise.race([requestSent, response.then(() => undefined)]);
   }
 
   pi.on("session_start", async (_event, ctx) => {
     if (process.env.PI_TELEPORT_PREFLIGHT) return;
+    restartContext = ctx;
     const generation = ++reportGeneration;
     clearTimeout(reportRetry);
     executions.clear();
