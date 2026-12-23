@@ -5,6 +5,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { carryArchive, readArchiveChunk, writeArchiveChunk, type ArchiveChunk } from "./archive.ts";
 import { mergeMachineResources, prepareHerdrArrival, preserveHerdrSourceWorkspace, readState, writeState, type ArrivalPlacement, type TeleportState } from "./core.ts";
 import { assertHerdrContext, guardedLaunch, launchProgram, readHerdrPane, runCore, runHerdr, shellOwnsForeground, withOutput, type HerdrContext } from "./herdr.ts";
 import type { TeleportExecution } from "./output.ts";
@@ -342,6 +343,8 @@ function endpoint(action: string, input: any): any {
     const receipt = join(input.dir, "exited.json");
     return { error: existsSync(receipt) ? JSON.parse(readFileSync(receipt, "utf8")).error : undefined };
   }
+  if (action === "archive-read") return readArchiveChunk(input.sessionFile, input.offset);
+  if (action === "archive-write") { writeArchiveChunk(input.prepared.sessionFile, input.offset, input.chunk); return { written: true }; }
   if (action === "commit") { commitArrival(input); return { committed: true }; }
   if (action === "abort") { abortArrival(input); return { aborted: true }; }
   if (action === "status") return { committed: existsSync(join(input.dir, "committed.json")) };
@@ -520,6 +523,11 @@ async function controller(config: string): Promise<void> {
         };
         arrival = stageArrival(input);
         await awaitReady(arrival, false);
+        const { sessionFile } = arrival;
+        await carryArchive(
+          (offset) => remoteEndpoint<ArchiveChunk | null>(move, "archive-read", { sessionFile: packet.sessionFile, offset }),
+          (offset, chunk) => writeArchiveChunk(sessionFile, offset, chunk),
+        );
         if (existsSync(move.sourceSession) && readFileSync(move.sourceSession, "utf8") !== move.sessionText) throw new UnknownRemoteOutcome("The retained source changed while returning. Inspect both sessions before activating a replacement.");
         commitArrival(arrival);
         await awaitOwnership(arrival, input.helperBinding, false);
@@ -683,6 +691,12 @@ async function controller(config: string): Promise<void> {
     } satisfies Arrival);
     save(join(dirname(config), "destination.json"), outward);
     await awaitReady(outward, true);
+    // The destination waits for the commit, so its history is complete before its first turn.
+    const prepared = outward;
+    await carryArchive(
+      (offset) => readArchiveChunk(move.sourceSession, offset),
+      (offset, chunk) => remoteEndpoint(move, "archive-write", { prepared, offset, chunk }),
+    );
     try {
       await remoteEndpoint(move, "commit", outward);
       committed = true;

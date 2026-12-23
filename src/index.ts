@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { copyArchive, removeSessionCopy } from "./archive.ts";
 import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord, syncDirectory, type BrokerRecord, type BrokerRestartReply } from "./broker.ts";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -35,7 +36,13 @@ function serialize(ctx: ExtensionContext, target: string): { source: string; des
   // Newer Pi versions (1.8) no longer create a folder's session directory when a session manager
   // is created, and a folder where Pi never ran, such as a new worktree, has none.
   mkdirSync(dirname(destination), { recursive: true });
-  writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" });
+  // The archive goes first: a destination session never exists without its history.
+  copyArchive(source, destination);
+  try { writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") removeSessionCopy(destination);
+    throw error;
+  }
   return { source, destination };
 }
 function syncSession(path: string): void {
@@ -249,7 +256,7 @@ export default function teleport(pi: ExtensionAPI) {
       writeFileSync(receipt, JSON.stringify({ phase: "submitting", operationId: state.returnRoute.operationId }), { mode: 0o600, flag: "wx" });
       state.pendingRemote = { id, receipt };
       writeState(dir, state);
-      result = await requestController(state.returnRoute, { action: "return", operationId: state.returnRoute.operationId, helperBinding, sessionText, execution, state, cwd: ctx.cwd, sourcePlatform: process.platform, sourceBashHidden: pi.getAllTools().some((tool) => tool.name === "bash" && tool.exposure === "hidden"), sourcePid: process.pid, expectedModel, sessionName: ctx.sessionManager.getSessionName(), placement: sourcePlacement(herdr) });
+      result = await requestController(state.returnRoute, { action: "return", operationId: state.returnRoute.operationId, helperBinding, sessionText, sessionFile: source, execution, state, cwd: ctx.cwd, sourcePlatform: process.platform, sourceBashHidden: pi.getAllTools().some((tool) => tool.name === "bash" && tool.exposure === "hidden"), sourcePid: process.pid, expectedModel, sessionName: ctx.sessionManager.getSessionName(), placement: sourcePlacement(herdr) });
     } catch (error) {
       const uncertain = error instanceof UnknownRemoteOutcome;
       try { writeFileSync(receipt, JSON.stringify({ ok: false, uncertain, error: String(error) }), { mode: 0o600 }); } catch { /* The persisted pending marker still fences this source. */ }
@@ -321,7 +328,7 @@ export default function teleport(pi: ExtensionAPI) {
       return;
     }
     if (!reply.accepted) {
-      rmSync(destination, { force: true });
+      removeSessionCopy(destination);
       state = readState(dir); state.transition = previousTransition; writeState(dir, state);
       throw new Error(reply.error || "The broker rejected restart.");
     }
@@ -361,7 +368,7 @@ export default function teleport(pi: ExtensionAPI) {
         return;
       }
       if (reply.accepted !== true) {
-        rmSync(destination, { force: true });
+        removeSessionCopy(destination);
         state = readState(dir); state.transition = previousTransition; writeState(dir, state);
         throw new Error(reply.error || "The broker rejected Teleport.");
       }
@@ -419,7 +426,7 @@ export default function teleport(pi: ExtensionAPI) {
       delete process.env.PI_TELEPORT_LOCAL_MODEL;
       if (!started) process.chdir(originalProcessCwd);
     }
-    if (result.cancelled || !started) { rmSync(destination, { force: true }); state = readState(dir); delete state.transition; writeState(dir, state); throw new Error("Teleport was cancelled."); }
+    if (result.cancelled || !started) { removeSessionCopy(destination); state = readState(dir); delete state.transition; writeState(dir, state); throw new Error("Teleport was cancelled."); }
   }
 
   type PendingOperation = { action: "jump" | "back"; target?: string; execution: TeleportExecution };

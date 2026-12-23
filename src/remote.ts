@@ -77,7 +77,7 @@ export function fingerprintFiles(files: Array<{ name: string; content: string }>
 
 /** Fingerprint executable Teleport files, not Pi or unrelated extensions. */
 export function runtimeFingerprint(): string {
-  return fingerprintFiles(["index.ts", "broker.ts", "arrival-guard.ts", "core.ts", "herdr.ts", "app.ts", "process-info.ps1", "readiness.ts", "remote.ts", "bridge.ts", "output.ts"].map((name) => ({ name, content: readFileSync(join(sourceDir, name), "utf8") })));
+  return fingerprintFiles(["index.ts", "archive.ts", "broker.ts", "arrival-guard.ts", "core.ts", "herdr.ts", "app.ts", "process-info.ps1", "readiness.ts", "remote.ts", "bridge.ts", "output.ts"].map((name) => ({ name, content: readFileSync(join(sourceDir, name), "utf8") })));
 }
 
 /**
