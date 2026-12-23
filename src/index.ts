@@ -36,13 +36,10 @@ function serialize(ctx: ExtensionContext, target: string): { source: string; des
   // Newer Pi versions (1.8) no longer create a folder's session directory when a session manager
   // is created, and a folder where Pi never ran, such as a new worktree, has none.
   mkdirSync(dirname(destination), { recursive: true });
-  // The archive goes first: a destination session never exists without its history.
-  copyArchive(source, destination);
-  try { writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") removeSessionCopy(destination);
-    throw error;
-  }
+  writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" });
+  // A destination session is kept only with its history.
+  try { copyArchive(source, destination); }
+  catch (error) { rmSync(destination, { force: true }); throw error; }
   return { source, destination };
 }
 function syncSession(path: string): void {

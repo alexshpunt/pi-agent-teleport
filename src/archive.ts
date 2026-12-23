@@ -7,9 +7,9 @@ import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, readSync, ren
 
 /** A piece of an archive small enough for one Teleport message, with the size of the whole file. */
 export type ArchiveChunk = { size: number; data: string };
-export const ARCHIVE_CHUNK_BYTES = 16 * 1024 * 1024;
+const ARCHIVE_CHUNK_BYTES = 16 * 1024 * 1024;
 
-export function archiveFile(session: string): string | undefined {
+function archiveFile(session: string): string | undefined {
   return session.endsWith(".jsonl") ? `${session.slice(0, -".jsonl".length)}.archive.jsonl` : undefined;
 }
 const partialFile = (archive: string) => `${archive}.partial`;
@@ -93,13 +93,17 @@ export async function carryArchive(
     let size: number | undefined;
     do {
       const chunk = await read(offset);
-      if (!chunk && size === undefined) return;
-      size ??= chunk?.size;
-      const length = chunk ? Buffer.byteLength(chunk.data, "base64") : 0;
-      if (!chunk || chunk.size !== size || offset + length > chunk.size || (!length && offset < chunk.size)) throw new Error("The archive changed while it was copied.");
+      if (!chunk) {
+        if (size === undefined) return;
+        throw new Error("The archive disappeared while it was copied.");
+      }
+      size ??= chunk.size;
+      const length = Buffer.byteLength(chunk.data, "base64");
+      const stalled = !length && offset < size;
+      if (chunk.size !== size || offset + length > size || stalled) throw new Error("The archive changed while it was copied.");
       await write(offset, chunk);
       offset += length;
-    } while (offset < size!);
+    } while (offset < size);
   } catch (error) {
     throw new Error(`Could not copy the session archive, so the session has not moved: ${error instanceof Error ? error.message : String(error)}`);
   }
