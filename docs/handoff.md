@@ -58,6 +58,17 @@ starts the next turn in the destination context. If restoration fails, Teleport
 retains the source and attempts to switch back; an unsuccessful rollback retains
 both session files.
 
+## Session archive
+
+pi-compact keeps the history before a compaction in `<session>.archive.jsonl` next to
+the session file. Every move copies it beside the destination session file before the
+destination can take a turn: directly for a local move or restart, and in 16 MiB pieces
+over SSH for a move to another machine or back. A partial copy is never published as an
+archive, and an existing destination archive is never overwritten. A move only copies:
+the archive beside the source stays. If the copy fails, the move fails and the session
+stays where it was, because a successful move would remove the source session and leave
+its history unreachable.
+
 ## Native Herdr integration
 
 Local moves and worktree operations do not require Herdr and do not open or close
