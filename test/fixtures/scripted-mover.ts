@@ -1,9 +1,16 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 
-/** A local model that calls teleport when the user says `jump <folder>` or `back`. */
+/**
+ * A local model that calls teleport when the user says `jump <folder>` or `back`. MOVER_ON_SWITCH stops
+ * a move when its destination is ready but not committed: `cancel` refuses the switch, `kill` ends Pi.
+ */
 export default function scriptedMover(pi: ExtensionAPI) {
   let calls = 0;
+  pi.on("session_before_switch", () => {
+    if (process.env.MOVER_ON_SWITCH === "kill") process.kill(process.pid, "SIGKILL");
+    return { cancel: process.env.MOVER_ON_SWITCH === "cancel" };
+  });
   pi.registerProvider("mover", {
     name: "Scripted mover",
     baseUrl: "http://mover.invalid",

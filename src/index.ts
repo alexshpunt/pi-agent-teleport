@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { copyArchive, removeSessionCopy } from "./archive.ts";
-import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord, syncDirectory, type BrokerRecord, type BrokerRestartReply } from "./broker.ts";
+import { placeArchive, removeMovedSession, removeSessionCopy } from "./archive.ts";
+import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord, type BrokerRecord, type BrokerRestartReply } from "./broker.ts";
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +8,7 @@ import { SessionManager, SettingsManager, VERSION, type ExtensionAPI, type Exten
 import { Type } from "typebox";
 import { Text } from "@earendil-works/pi-tui";
 import { ownsExecution, registerTeleportOutput, type TeleportExecution, type TeleportOutcome } from "./output.ts";
-import { createManagedWorktree, preserveHerdrSourceWorkspace, readState, reconcileState, removeManagedWorktree, writeState, type ArrivalPlacement, type Resource } from "./core.ts";
+import { createManagedWorktree, preserveHerdrSourceWorkspace, readState, reconcileState, removeManagedWorktree, syncDirectory, writeState, type ArrivalPlacement, type Resource } from "./core.ts";
 import { appConnection, assertHerdrContext, getHerdrContext, powershellCommand, powershellQuote, runCore, type HerdrContext } from "./herdr.ts";
 import { preflightSession, writeReadiness } from "./readiness.ts";
 import { folderReport, processToken, quitReport, writeFolderReport } from "./folder-report.ts";
@@ -38,7 +38,7 @@ function serialize(ctx: ExtensionContext, target: string): { source: string; des
   mkdirSync(dirname(destination), { recursive: true });
   writeFileSync(destination, `${[nextHeader, ...structuredClone(ctx.sessionManager.getEntries())].map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx" });
   // A destination session is kept only with its history.
-  try { copyArchive(source, destination); }
+  try { placeArchive(source, destination); }
   catch (error) { rmSync(destination, { force: true }); throw error; }
   return { source, destination };
 }
@@ -411,7 +411,8 @@ export default function teleport(pi: ExtensionAPI) {
       current.history.push({ from: qualifyLocation(sourceCwd, current.machine), to: qualifyLocation(target, current.machine), at: Date.now(), status: "completed" });
       delete current.transition;
       writeState(dir, current);
-      rmSync(source, { force: true });
+      try { removeMovedSession(source, destination); }
+      catch (error) { next.ui.notify(`Teleport source cleanup requires inspection: ${String(error)}`, "error"); }
       next.ui.notify(`✦ Agent teleported: ${sourceCwd} → ${target}`, "info");
       await next.sendMessage({
         customType: "pi-agent-teleport-continuation",
@@ -648,7 +649,7 @@ export default function teleport(pi: ExtensionAPI) {
     if (record.state === "committed" && ctx.sessionManager.getSessionFile() === t.destinationSession) {
       const session = openSync(t.destinationSession, "r");
       try { fsyncSync(session); } finally { closeSync(session); }
-      rmSync(t.sourceSession, { force: true });
+      removeMovedSession(t.sourceSession, t.destinationSession);
     }
     else if (record.state !== "failed" || ctx.sessionManager.getSessionFile() !== t.sourceSession) return;
     // Retain the transition: broker recovery replays the same operation record.

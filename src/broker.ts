@@ -3,6 +3,7 @@ import { createConnection } from "node:net";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { Type, type Static } from "typebox";
 import { Value } from "typebox/value";
+import { syncDirectory } from "./core.ts";
 
 const VERSION = 1;
 const OUTCOME_TIMEOUT_MS = 60_000;
@@ -36,13 +37,6 @@ function parseRecord(value: unknown): BrokerRecord {
     throw new Error("Invalid broker operation record; inspect it before continuing.");
   }
   return value;
-}
-
-export function syncDirectory(path: string): void {
-  // Windows supports flushing file contents, but Node cannot open directories for fsync there.
-  if (process.platform === "win32") return;
-  const fd = openSync(path, "r");
-  try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
 /** Create and sync a private operation record before contacting the broker. */

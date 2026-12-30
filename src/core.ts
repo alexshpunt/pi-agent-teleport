@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { assertHerdrContext, herdrLocation, isHerdrShell, runHerdr, sameHerdrConnection, type HerdrContext, type HerdrLocation } from "./herdr.ts";
 import type { ReturnRoute } from "./remote.ts";
@@ -15,6 +15,14 @@ export type TeleportState = { version: 1; active?: Location; history: HistoryEnt
 
 const emptyState = (): TeleportState => ({ version: STATE_VERSION, history: [], resources: {} });
 const stateFile = (dir: string) => join(dir, "state.json");
+
+/** Make a new or renamed entry of a directory survive a power loss. */
+export function syncDirectory(path: string): void {
+  // Windows supports flushing file contents, but Node cannot open directories for fsync there.
+  if (process.platform === "win32") return;
+  const fd = openSync(path, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
 
 /** Read Teleport's versioned durable state. Unknown versions are rejected. */
 export function readState(dir: string): TeleportState {

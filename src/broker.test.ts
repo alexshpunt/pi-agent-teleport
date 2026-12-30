@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord, syncDirectory } from "./broker.ts";
+import { brokerContext, brokerRequest, createBrokerRecord, readBrokerRecord } from "./broker.ts";
+import { syncDirectory } from "./core.ts";
 
 const dirs: string[] = [];
 const servers: Server[] = [];

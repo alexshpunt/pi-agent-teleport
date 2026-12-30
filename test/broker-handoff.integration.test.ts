@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -45,6 +45,9 @@ function fixture() {
   for (const key of ["PI_HERDR_TELEPORT_RECORD", "PI_HERDR_TELEPORT_SOCKET", "PI_HERDR_TELEPORT_TOKEN", "PI_TELEPORT_HANDOFF", "PI_TELEPORT_CONTINUATION", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HERDR_ENV", "HERDR_SOCKET_PATH", "HERDR_SESSION", "HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID"]) delete env[key];
   return { source, target, env };
 }
+
+const archiveOf = (session: string) => session.replace(/\.jsonl$/, ".archive.jsonl");
+const history = '{"type":"custom","id":"compacted"}\n';
 
 function launch(cwd: string, env: NodeJS.ProcessEnv, session?: string) {
   const child = spawn(process.execPath, [cli, "--mode", "rpc", ...(session ? ["--session", session] : [])], { cwd, env, stdio: "pipe" });
@@ -205,6 +208,9 @@ test.each([
   const first = launch(source, brokerEnv);
   first.send({ type: "prompt", message: "Prepare the session." });
   await until(() => first.output().includes('"type":"agent_end"') ? true : undefined, `idle session; stderr=${first.errors()}`);
+  const sessions = join(root, "agent", "sessions");
+  const original = readdirSync(sessions, { recursive: true }).map(String).find((name) => name.endsWith(".jsonl"))!;
+  writeFileSync(archiveOf(join(sessions, original)), history);
   first.send({ type: "prompt", message: "/test-restart" });
   const path = await until(() => recordPath, `restart request; stderr=${first.errors()}`);
   const record = JSON.parse(readFileSync(path, "utf8"));
@@ -226,6 +232,8 @@ test.each([
     if (outcome === "committed") expect(result.afterVersion).toEqual(expect.any(String));
   }
   await until(() => existsSync(calls) && readFileSync(calls, "utf8").split("\n").filter(Boolean).length === 1 ? true : undefined, "continuation model call");
+  expect(readFileSync(archiveOf(endpoint.session), "utf8")).toBe(history);
+  if (outcome === "committed") await until(() => !existsSync(archiveOf(record.source.session)) ? true : undefined, "source archive cleanup");
   resumed.child.kill("SIGKILL");
   await new Promise<void>((done) => resumed.child.once("exit", () => done()));
   const replay = launch(source, arrivalEnv, endpoint.session);
