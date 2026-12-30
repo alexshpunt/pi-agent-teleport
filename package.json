@@ -1,6 +1,6 @@
 {
   "name": "pi-agent-teleport",
-  "version": "0.2.13",
+  "version": "0.3.0",
   "description": "Move a running Pi Coding Agent session between directories and Git worktrees",
   "keywords": [
     "pi-package",

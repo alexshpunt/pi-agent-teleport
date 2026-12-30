@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-30
 
-- **Breaking:** Move sessions only between folders of one machine. Moves to `ssh://MACHINE/path`, the integration with Herdr App and classic Herdr, the broker of shared Stereo View panes and the restart of all Pi agents through it are removed. `jump` to another machine, and `back` to one, fail with the reason before anything moves. Install 0.2.13 if you need moves between machines.
-- Work in every program that runs Pi in RPC mode. `jump` and `back` do not need a controller there any more, and Pi starts without the error "This core terminal has no verified Herdr App space and tab."
-- Open sessions of earlier versions, also after a move between machines or with an unfinished one. The records of such moves are dropped.
-- Report `back` without a previous folder as an error of the tool call instead of queueing a move that fails.
-- Report the folder with the plain OSC 7 sequence, without the Herdr process ID, token and handoff.
-- Take the session archive along when a session moves. pi-compact keeps the history before a compaction in `<session>.archive.jsonl` next to the session file, and a move left it behind, so `session:archive` was empty at the destination. A move now brings it along. It takes no space for a second copy, also not during the move, and leaves no archive in the old folder; between two disks it copies the archive and removes the old one only when the copy has all of it. A move whose archive cannot be copied fails and leaves the session where it was. History that earlier moves left behind is not restored.
-- Fix a local `jump` into a folder where Pi never ran, such as a worktree that `create` just made, with Pi 1.8. The move failed with `ENOENT` on the new session file, because Pi no longer creates the folder's session directory itself, and the agent stayed in its old folder. Teleport now creates the directory.
+- **Breaking:** Teleport moves sessions only between folders of one machine. Moves to `ssh://MACHINE/path` and the integration with Herdr App and classic Herdr are removed. `jump` to another machine, and `back` to one, fail with the reason, and the session stays where it is. Install 0.2.13 if you need moves between machines.
+- **Breaking:** Report the folder with the plain OSC 7 sequence, without the Herdr process ID and token. When Pi quits, the report is always cleared, so Herdr App does not move the shell to the last folder of the session any more.
+- Take the session archive along. pi-compact keeps the history before a compaction in `<session>.archive.jsonl` next to the session file. A move left this file behind, so the earlier history was missing at the destination. If the archive cannot come along, the move fails and the session stays where it is. Archives that earlier moves left behind are not restored.
+- Fix a `jump` into a folder where Pi never ran, such as a new worktree, with Pi 1.8. The move failed with `ENOENT`.
+- Fix the error "This core terminal has no verified Herdr App space and tab" at the start of Pi in a Herdr Core terminal without a Herdr App tab.
+- Open sessions of earlier versions, also after a move between machines or with an unfinished one. Teleport drops the records of unfinished moves between machines.
+- Report `back` without a previous folder as an error of the tool call. Before, Teleport queued a move that failed later.
 
 ## 0.2.13 - 2026-11-24
 
