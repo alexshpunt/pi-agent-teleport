@@ -10,7 +10,7 @@ Teleport exposes one `teleport` tool, not a user-facing slash command.
 | Action | Purpose |
 |--------|---------|
 | `jump` | Move to an existing directory of this machine. |
-| `back` | Return to the folder of the last completed move. |
+| `back` | Return to the folder that the last move left. |
 | `history` | List completed moves and managed worktree ownership. |
 | `create` | Create and record an owned Git worktree. |
 | `remove` | Remove a clean recorded worktree by `resourceId`. |
@@ -40,17 +40,17 @@ adds a saved outcome beside the initiating call in fullscreen Activity. Nested c
 link to their outer visible call. The full continuation still reaches the agent once,
 without a second visible message in Conversation. Native history remains chronological.
 
-The execution link travels with the continuation. It must match the same saved session and active branch; Teleport does not
-guess an owner from a path or the last call. Saved outcome entries remain visible
-after reload or resume.
+The execution link travels with the continuation. It must match the same saved session
+and active branch; Teleport does not guess an owner from a path or the last call. Saved
+outcome entries remain visible after reload or resume.
 
 A failed move reports its reason and lets the agent continue at the source.
 
 ## Handoff
 
-A move stays in the current Pi process. Teleport first checks startup in the destination, then records a prepared transition,
-builds a destination session with the same session ID and full conversation, and
-switches Pi to it. It removes the source session only after the replacement runtime
+A move stays in the current Pi process. Teleport first checks startup in the destination.
+Then it builds a destination session with the same session ID and full conversation,
+records a prepared transition and switches Pi to the new session. It removes the source session only after the replacement runtime
 restores the selected model, thinking level and authentication. A hidden continuation
 starts the next turn in the destination context. If restoration fails, Teleport
 retains the source and attempts to switch back; an unsuccessful rollback retains
@@ -66,8 +66,9 @@ move fails and the session stays where it was, because a successful move would r
 source session and leave its history unreachable.
 
 Teleport gives the archive a second name (a hard link), which takes no space. Between two
-disks it makes a copy. When the move commits, Teleport removes the source session and then the source archive. It first makes sure that the
-destination archive is the same file or has all its content. If not, for example because
+disks it makes a copy. When the move commits, Teleport removes the source session and then
+the source archive. It first makes sure that the destination archive is the same file or
+has all its content. If not, for example because
 another Pi compacted the old session during a copy, the source archive stays and Teleport
 reports it. A move that fails or is interrupted keeps the source session and its archive.
 A Pi that still has the old session open starts a new archive at its next compaction and
