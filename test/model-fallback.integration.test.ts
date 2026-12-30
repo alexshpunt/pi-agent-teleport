@@ -26,8 +26,10 @@ test("a real Pi startup refuses a fallback model before the handoff can commit",
     "missing-provider": { baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", apiKey: "$TELEPORT_TEST_MISSING_KEY", authHeader: true, models: [model("source-model")] },
   } }));
   const receipt = join(root, "receipt.json");
-  const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_TELEPORT_PREFLIGHT: receipt, PI_TELEPORT_EXPECTED_MODEL: JSON.stringify({ provider: "missing-provider", id: "source-model", thinkingLevel: "off" }) };
+  const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" };
   for (const key of Object.keys(env)) if (key.startsWith("PI_TELEPORT_")) delete env[key];
+  env.PI_TELEPORT_PREFLIGHT = receipt;
+  env.PI_TELEPORT_EXPECTED_MODEL = JSON.stringify({ provider: "missing-provider", id: "source-model", thinkingLevel: "off" });
   delete env.TELEPORT_TEST_MISSING_KEY;
   const child = spawn(process.execPath, [cli, "--mode", "rpc", "--session", session], { cwd: root, env, stdio: ["pipe", "ignore", "pipe"] });
   let stderr = "";
