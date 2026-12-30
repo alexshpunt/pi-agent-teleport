@@ -2,16 +2,16 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { assertHerdrContext, herdrLocation, isHerdrShell, runHerdr, sameHerdrConnection, type HerdrContext, type HerdrLocation } from "./herdr.ts";
-import type { ReturnRoute } from "./remote.ts";
-import { appSpaces } from "./app.ts";
 
 export const STATE_VERSION = 1 as const;
-export type Location = { cwd: string; sessionFile: string; herdr?: HerdrLocation };
-export type HistoryEntry = { from: string; to: string; at: number; status: "completed" | "reconciled"; fromHerdr?: HerdrLocation; toHerdr?: HerdrLocation };
-export type Resource = { id: string; owner: "pi-agent-teleport"; kind: "git-worktree"; repo: string; path: string; branch: string; createdAt: number; machine?: string; herdr?: HerdrLocation & { parentWorkspaceId?: string } };
-export type Transition = { id: string; phase: "prepared" | "destination-started"; from: string; to: string; sourceSession: string; destinationSession: string; startedAt: number; broker?: { record: string; execution?: import("./output.ts").TeleportExecution; expectedModel: import("./remote.ts").ModelIdentity; restart?: { requestId: string; resultFile: string; beforeVersion: string; discardResult?: boolean } } };
-export type TeleportState = { version: 1; active?: Location; history: HistoryEntry[]; resources: Record<string, Resource>; transition?: Transition; machine?: string; returnRoute?: ReturnRoute; pendingRemote?: { id: string; receipt: string } };
+export type Location = { cwd: string; sessionFile: string };
+export type HistoryEntry = { from: string; to: string; at: number; status: "completed" | "reconciled" };
+export type Resource = { id: string; owner: "pi-agent-teleport"; kind: "git-worktree"; repo: string; path: string; branch: string; createdAt: number; machine?: string };
+export type Transition = { id: string; phase: "prepared" | "destination-started"; from: string; to: string; sourceSession: string; destinationSession: string; startedAt: number };
+/** `machine` names this machine in a session that an earlier version moved here from another one. */
+export type TeleportState = { version: 1; active?: Location; history: HistoryEntry[]; resources: Record<string, Resource>; transition?: Transition; machine?: string };
+/** Records of earlier versions for moves between machines and through a broker. Nothing can finish them now. */
+type RetiredState = { returnRoute?: unknown; pendingRemote?: unknown; transition?: Transition & { broker?: unknown } };
 
 const emptyState = (): TeleportState => ({ version: STATE_VERSION, history: [], resources: {} });
 const stateFile = (dir: string) => join(dir, "state.json");
@@ -27,8 +27,9 @@ export function syncDirectory(path: string): void {
 /** Read Teleport's versioned durable state. Unknown versions are rejected. */
 export function readState(dir: string): TeleportState {
   if (!existsSync(stateFile(dir))) return emptyState();
-  const value = JSON.parse(readFileSync(stateFile(dir), "utf8")) as TeleportState;
+  const { returnRoute: _route, pendingRemote: _pending, ...value } = JSON.parse(readFileSync(stateFile(dir), "utf8")) as TeleportState & RetiredState;
   if (value.version !== STATE_VERSION) throw new Error(`Unsupported Teleport state version: ${String(value.version)}`);
+  if (value.transition?.broker) delete value.transition;
   return value;
 }
 
@@ -43,7 +44,7 @@ export function writeState(dir: string, state: TeleportState): void {
 /** Repair interrupted transitions using only files that can be observed safely. */
 export function reconcileState(dir: string): TeleportState {
   const state = readState(dir);
-  if (state.transition && !state.transition.broker) {
+  if (state.transition) {
     const t = state.transition;
     const destinationExists = existsSync(t.destinationSession);
     const sourceExists = existsSync(t.sourceSession);
@@ -63,13 +64,6 @@ export function reconcileState(dir: string): TeleportState {
   return state;
 }
 
-/** Preserve other machines' ownership while accepting current resources and deletions from the returning machine. */
-export function mergeMachineResources(original: Record<string, Resource>, returned: Record<string, Resource>, machine: string): Record<string, Resource> {
-  return {
-    ...Object.fromEntries(Object.entries(original).filter(([, resource]) => resource.machine !== machine)),
-    ...Object.fromEntries(Object.entries(returned).filter(([, resource]) => resource.machine === machine)),
-  };
-}
 /** Windows can open WSL files, but their Git metadata belongs to Linux Git. */
 function wslPath(path: string): { root: string; distro: string; path: string } | undefined {
   if (process.platform !== "win32") return;
@@ -99,116 +93,8 @@ function gitOutputPath(cwd: string, path: string): string {
   return linux && path.startsWith("/") ? join(linux.root, path) : resolve(cwd, path);
 }
 function canonical(path: string): string { return existsSync(path) ? realpathSync(path) : resolve(path); }
-function primaryRepo(repo: string): string {
-  const first = git(repo, ["worktree", "list", "--porcelain"]).split("\n")[0];
-  if (!first?.startsWith("worktree ")) throw new Error("Git did not return a primary checkout.");
-  return canonical(gitOutputPath(repo, first.slice("worktree ".length)));
-}
-
-/** Preserve only a primary checkout when its last agent pane leaves; never add shells to worktrees or plain directories. */
-export function preserveHerdrSourceWorkspace(context: HerdrContext, cwd: string): void {
-  const panes = runHerdr(context, ["pane", "list", "--workspace", context.workspaceId]).panes;
-  if (!Array.isArray(panes) || !panes.some((pane) => pane.pane_id === context.paneId && pane.workspace_id === context.workspaceId)) {
-    throw new Error("Herdr source pane is no longer in its workspace.");
-  }
-  if (panes.some((pane) => pane.workspace_id === context.workspaceId && pane.pane_id !== context.paneId)) return;
-  const checkout = runHerdr(context, ["workspace", "get", context.workspaceId]).workspace?.worktree;
-  let primary = checkout?.is_linked_worktree === false;
-  if (!checkout) {
-    // Herdr may not have detected Git metadata yet, especially for manually opened workspaces.
-    try { primary = canonical(gitOutputPath(cwd, git(cwd, ["rev-parse", "--show-toplevel"]))) === primaryRepo(cwd); } catch { /* Non-Git directories need no replacement shell. */ }
-  }
-  if (!primary) return;
-  runHerdr(context, ["tab", "create", "--workspace", context.workspaceId, "--cwd", cwd, "--label", "shell", "--no-focus"]);
-}
-/** Prepare a safe destination tab named after the Pi session, or its folder if unnamed. */
-export function prepareHerdrDestination(context: HerdrContext, target: string, owned?: Resource["herdr"], sessionName?: string): PreparedDestination {
-  assertHerdrContext(context);
-  return prepareDestination(context, target, owned, sessionName);
-}
-
-/** The source agent's App space and tab names, mirrored on the destination machine. */
-export type ArrivalPlacement = { space: string; tab?: string };
-
-/**
- * Prepare an arrival through a verified connection, without reusing any caller's pane.
- * With `program`, Herdr App starts it as the new terminal's program instead of a shell.
- */
-export function prepareHerdrArrival(context: HerdrContext, target: string, sessionName?: string, placement?: ArrivalPlacement, program?: string[]): PreparedDestination {
-  return prepareDestination(context, target, undefined, sessionName, true, placement, program);
-}
-
-type PreparedDestination = { location: HerdrLocation; rollback: () => void; rollbackArgs: string[] };
-
-/**
- * An App space lives on one machine, so a move to another machine cannot stay in the source space.
- * Arrive in the destination machine's space with the source space's name, made when missing, in a
- * tab named like the source tab.
- */
-function prepareMirroredAppDestination(context: HerdrContext, target: string, placement: ArrivalPlacement, label: string, program?: string[]): PreparedDestination {
-  const tab = placement.tab || label;
-  const space = appSpaces(context).find((space) => space.name === placement.space);
-  const start = program ? ["--argv", JSON.stringify(program)] : [];
-  const result = space
-    ? runHerdr(context, ["tab", "create", "--workspace", space.id, "--cwd", target, "--label", tab, "--no-focus", ...start])
-    : runHerdr(context, ["workspace", "create", "--cwd", target, "--label", placement.space, "--tab-label", tab, "--no-focus", ...start]);
-  const location = herdrLocation(context, result);
-  const rollbackArgs = space ? ["tab", "close", location.tabId] : ["workspace", "close", location.workspaceId];
-  return { location, rollbackArgs, rollback: () => { runHerdr(context, rollbackArgs); } };
-}
-
-/** App has public spaces/tabs, not worktree commands. Git owns checkout operations. */
-function prepareAppDestination(context: HerdrContext, target: string, checkout: boolean, owned: Resource["herdr"] | undefined, label: string, separateWorkspace: boolean, program?: string[]): PreparedDestination {
-  const spaces = appSpaces(context).filter((space) => !space.machine);
-  const space = checkout
-    ? spaces.find((space) => space.folder && canonical(space.folder) === canonical(target))
-    : separateWorkspace ? undefined : spaces.find((space) => space.id === context.workspaceId);
-  if (!program && space && owned && sameHerdrConnection(context, owned) && space.id === owned.workspaceId && space.tabs.length === 1 && space.tabs[0].id === owned.tabId && space.tabs[0].terminals.length === 1 && space.tabs[0].terminals[0].terminal === owned.paneId && isHerdrShell(context, owned.paneId)) {
-    runHerdr(context, ["tab", "rename", owned.tabId, label]);
-    const rollbackArgs = ["tab", "close", owned.tabId];
-    return { location: { ...owned }, rollbackArgs, rollback: () => { runHerdr(context, rollbackArgs); } };
-  }
-  const start = program ? ["--argv", JSON.stringify(program)] : [];
-  const result = space
-    ? runHerdr(context, ["tab", "create", "--workspace", space.id, "--cwd", target, "--label", label, "--no-focus", ...start])
-    : runHerdr(context, ["workspace", "create", "--cwd", target, "--label", label, "--no-focus", ...start]);
-  const location = herdrLocation(context, result);
-  const rollbackArgs = space ? ["tab", "close", location.tabId] : ["workspace", "close", location.workspaceId];
-  return { location, rollbackArgs, rollback: () => { runHerdr(context, rollbackArgs); } };
-}
-function prepareDestination(context: HerdrContext, target: string, owned?: Resource["herdr"], sessionName?: string, separateWorkspace = false, placement?: ArrivalPlacement, program?: string[]): PreparedDestination {
-  const label = sessionName || basename(target) || target;
-  if (context.backend === "app" && placement?.space) return prepareMirroredAppDestination(context, target, placement, label, program);
-  let checkout = false;
-  try { checkout = canonical(gitOutputPath(target, git(target, ["rev-parse", "--show-toplevel"]))) === canonical(target); } catch { /* Plain directories use the current workspace. */ }
-  if (context.backend === "app") return prepareAppDestination(context, target, checkout, owned, label, separateWorkspace, program);
-  if (program) throw new Error("Only Herdr App starts a program in a new terminal.");
-  if (checkout) {
-    const opened = runHerdr(context, ["worktree", "open", "--cwd", primaryRepo(target), "--path", target, "--no-focus"]);
-    const location = herdrLocation(context, opened, target);
-    const ownShell = owned && sameHerdrConnection(context, owned) && owned.paneId === location.paneId && opened.workspace.pane_count === 1;
-    if ((!opened.already_open || ownShell) && isHerdrShell(context, location.paneId)) {
-      const rollbackArgs = opened.already_open ? ["tab", "close", location.tabId] : ["workspace", "close", location.workspaceId];
-      const rollback = () => { runHerdr(context, rollbackArgs); };
-      try { runHerdr(context, ["tab", "rename", location.tabId, label]); }
-      catch (error) { try { rollback(); } catch {} throw error; }
-      return { location, rollback, rollbackArgs };
-    }
-    const tab = runHerdr(context, ["tab", "create", "--workspace", location.workspaceId, "--cwd", target, "--label", label, "--no-focus"]);
-    const next = herdrLocation(context, { ...tab, workspace: opened.workspace });
-    return { location: next, rollback: () => { runHerdr(context, ["tab", "close", next.tabId]); }, rollbackArgs: ["tab", "close", next.tabId] };
-  }
-  if (separateWorkspace) {
-    const created = runHerdr(context, ["workspace", "create", "--cwd", target, "--label", label, "--no-focus"]);
-    const location = herdrLocation(context, created);
-    return { location, rollback: () => { runHerdr(context, ["workspace", "close", location.workspaceId]); }, rollbackArgs: ["workspace", "close", location.workspaceId] };
-  }
-  const tab = runHerdr(context, ["tab", "create", "--workspace", context.workspaceId, "--cwd", target, "--label", label, "--no-focus"]);
-  const location = herdrLocation(context, { ...tab, workspace: { workspace_id: context.workspaceId } });
-  return { location, rollback: () => { runHerdr(context, ["tab", "close", location.tabId]); }, rollbackArgs: ["tab", "close", location.tabId] };
-}
 /** Create a linked checkout with Git and record its ownership independently of UI. */
-export function createManagedWorktree(input: { repo: string; branch: string; base?: string; path?: string; stateDir: string; herdr?: HerdrContext }): Resource {
+export function createManagedWorktree(input: { repo: string; branch: string; base?: string; path?: string; stateDir: string }): Resource {
   const repo = canonical(input.repo);
   git(repo, ["rev-parse", "--show-toplevel"]);
   git(repo, ["check-ref-format", "--branch", input.branch]);
@@ -227,7 +113,7 @@ export function createManagedWorktree(input: { repo: string; branch: string; bas
 }
 
 /** Remove a clean Teleport-owned worktree. Foreign, dirty, and mismatched paths are refused. */
-export function removeManagedWorktree(input: { repo: string; id: string; stateDir: string; herdr?: HerdrContext }): Resource {
+export function removeManagedWorktree(input: { repo: string; id: string; stateDir: string }): Resource {
   const state = readState(input.stateDir);
   const resource = state.resources[input.id];
   if (!resource || resource.owner !== "pi-agent-teleport") throw new Error(`Resource ${input.id} is not owned by Teleport.`);

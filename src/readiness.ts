@@ -3,12 +3,27 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseArgs } from "@earendil-works/pi-coding-agent";
-import { readHerdrPane, runHerdr, shellOwnsForeground, withOutput, type HerdrContext } from "./herdr.ts";
-import { hasSessionProcess, piCommand, arrivalGuardFile, type ModelIdentity } from "./remote.ts";
+import { fileURLToPath } from "node:url";
+import { parseArgs, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+/** The model and thinking level that a moved session must keep. */
+export type ModelIdentity = { provider: string; id: string; thinkingLevel: ReturnType<ExtensionAPI["getThinkingLevel"]> };
+
+const arrivalGuardFile = fileURLToPath(new URL("./arrival-guard.ts", import.meta.url));
+
+/** Run the current Pi installation directly, without an npm shell wrapper. */
+function piCommand(): string[] {
+  const script = process.argv[1];
+  return script && existsSync(script) ? [process.execPath, ...process.execArgv, resolve(script)] : [process.execPath];
+}
+
+/** Append the destination's own output to a failure. */
+function withOutput(message: string, output: string): string {
+  return output ? `${message}\nDestination output:\n${output}` : message;
+}
 
 /** A destination Pi's own verdict on whether it can continue the session. */
-export type Readiness = { ok: true; pid: number; cwd: string; sessionFile: string } | { ok: false; error: string };
+export type Readiness = { ok: true } | { ok: false; error: string };
 
 /** Publish a readiness verdict atomically, so a reader never sees a partial receipt. */
 export function writeReadiness(path: string, readiness: Readiness): void {
@@ -21,34 +36,6 @@ function readReadiness(path: string): Readiness | undefined {
   if (!existsSync(path)) return;
   try { return JSON.parse(readFileSync(path, "utf8")) as Readiness; }
   catch { return { ok: false, error: `Destination readiness receipt is unreadable: ${path}` }; }
-}
-
-
-/**
- * Wait for startup to report readiness, without a deadline. A process alone is
- * insufficient: a later startup hook can still fail before the session is usable.
- */
-export async function awaitHerdrArrival(context: HerdrContext, paneId: string, sessionFile: string, receipt: string): Promise<void> {
-  let running = false;
-  while (true) {
-    const readiness = readReadiness(receipt);
-    if (readiness && !readiness.ok) throw new Error(withOutput(`Destination Pi cannot continue this session: ${readiness.error}`, readHerdrPane(context, paneId)));
-    let info;
-    try { info = runHerdr(context, ["pane", "process-info", "--pane", paneId]).process_info; }
-    catch { await new Promise((resolve) => setTimeout(resolve, 100)); continue; }
-    if (readiness?.ok) {
-      if (!hasSessionProcess(info?.foreground_processes, readiness.pid, readiness.cwd, sessionFile)) throw new Error("The ready destination Pi is not running in its Herdr pane.");
-      return;
-    }
-    if (info?.foreground_processes?.length && !shellOwnsForeground(info)) running = true;
-    else if (shellOwnsForeground(info) && running) {
-      // The verdict may have landed between the two reads.
-      if (existsSync(receipt)) continue;
-      throw new Error(withOutput("Destination Pi exited before it was ready.", readHerdrPane(context, paneId)));
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
 }
 
 // Pi resolves CLI resource paths once, against the directory where it started.
@@ -104,8 +91,8 @@ export async function preflightSession(input: { target: string; sessionText: str
     writeFileSync(session, `${[JSON.stringify({ ...JSON.parse(header), id: randomUUID(), cwd: input.target }), ...entries].join("\n")}\n`, { mode: 0o600 });
     const receipt = join(dir, "ready.json");
     const env: NodeJS.ProcessEnv = { ...process.env, PI_TELEPORT_PREFLIGHT: receipt, PI_TELEPORT_EXPECTED_MODEL: JSON.stringify(input.expectedModel) };
-    // The check must not register as an agent in the caller's terminal or join a handoff.
-    for (const name of Object.keys(env)) if (name.startsWith("HERDR_") || name.startsWith("HC_") || name === "PI_TELEPORT_CONTINUATION" || name === "PI_TELEPORT_HANDOFF" || name === "PI_TELEPORT_LOCAL_MODEL") delete env[name];
+    // The check must not register as an agent in the caller's terminal.
+    for (const name of Object.keys(env)) if (name.startsWith("HERDR_") || name.startsWith("HC_") || name === "PI_TELEPORT_LOCAL_MODEL") delete env[name];
     const [command, ...prefix] = piCommand();
     const child = spawn(command, [...prefix, ...preflightArguments(process.argv.slice(2), launchCwd), "--extension", arrivalGuardFile, "--mode", "rpc", "--session", session], { cwd: input.target, env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";

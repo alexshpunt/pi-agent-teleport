@@ -1,16 +1,14 @@
 /**
  * The history that pi-compact moved out of a session before a compaction. It lives next to the
  * session file, so every move to a new session file has to take it along. An archive appears at the
- * destination only when it is complete. A move on this machine removes the source archive after its
- * commit; a move to another machine leaves it.
+ * destination only when it is complete. A move removes the source archive after its commit.
  */
 import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { syncDirectory } from "./core.ts";
 
-/** A piece of an archive small enough for one Teleport message, with the size of the whole file. */
-export type ArchiveChunk = { size: number; data: string };
-const ARCHIVE_CHUNK_BYTES = 16 * 1024 * 1024;
+/** How much of two archives is in memory at a time while they are compared. */
+const COMPARE_BLOCK_BYTES = 16 * 1024 * 1024;
 
 function archiveFile(session: string): string | undefined {
   return session.endsWith(".jsonl") ? `${session.slice(0, -".jsonl".length)}.archive.jsonl` : undefined;
@@ -86,8 +84,8 @@ function includesArchive(archive: string, other: string): boolean {
   try {
     files.push(openSync(other, "r"));
     const size = Number(part.size);
-    for (let offset = 0; offset < size; offset += ARCHIVE_CHUNK_BYTES) {
-      const length = Math.min(ARCHIVE_CHUNK_BYTES, size - offset);
+    for (let offset = 0; offset < size; offset += COMPARE_BLOCK_BYTES) {
+      const length = Math.min(COMPARE_BLOCK_BYTES, size - offset);
       const [expected, actual] = files.map((file) => readBytes(file, offset, length));
       if (!expected.equals(actual)) return false;
     }
@@ -113,54 +111,4 @@ export function removeSessionCopy(session: string): void {
   const archive = archiveFile(session);
   if (archive) rmSync(archive, { force: true });
   rmSync(session, { force: true });
-}
-
-export function readArchiveChunk(session: string, offset: number, limit = ARCHIVE_CHUNK_BYTES): ArchiveChunk | null {
-  const source = archiveFile(session);
-  const size = source === undefined ? undefined : archiveSize(source);
-  if (source === undefined || size === undefined) return null;
-  const file = openSync(source, "r");
-  try { return { size, data: readBytes(file, offset, Math.max(0, Math.min(limit, size - offset))).toString("base64") }; }
-  finally { closeSync(file); }
-}
-
-/** Append the next chunk beside a new session file; the last chunk publishes the archive. */
-export function writeArchiveChunk(session: string, offset: number, chunk: ArchiveChunk): void {
-  const archive = destinationArchive(session);
-  const data = Buffer.from(chunk.data, "base64");
-  const file = openSync(partialFile(archive), offset ? "r+" : "wx", 0o600);
-  try {
-    for (let written = 0; written < data.length;) written += writeSync(file, data, written, data.length - written, offset + written);
-  } finally { closeSync(file); }
-  if (statSync(partialFile(archive)).size !== offset + data.length) throw new Error(`The copied session archive lost a part: ${archive}`);
-  if (offset + data.length === chunk.size) publish(archive);
-}
-
-/**
- * Carry an archive between machines; a session without one carries nothing. It runs before the
- * commit, so a failure here is a certain "not moved", even when the transport cannot tell.
- */
-export async function carryArchive(
-  read: (offset: number) => ArchiveChunk | null | Promise<ArchiveChunk | null>,
-  write: (offset: number, chunk: ArchiveChunk) => unknown,
-): Promise<void> {
-  try {
-    let offset = 0;
-    let size: number | undefined;
-    do {
-      const chunk = await read(offset);
-      if (!chunk) {
-        if (size === undefined) return;
-        throw new Error("The archive disappeared while it was copied.");
-      }
-      size ??= chunk.size;
-      const length = Buffer.byteLength(chunk.data, "base64");
-      const stalled = !length && offset < size;
-      if (chunk.size !== size || offset + length > size || stalled) throw new Error("The archive changed while it was copied.");
-      await write(offset, chunk);
-      offset += length;
-    } while (offset < size);
-  } catch (error) {
-    throw new Error(`Could not copy the session archive, so the session has not moved: ${error instanceof Error ? error.message : String(error)}`);
-  }
 }

@@ -14,8 +14,8 @@ export function ownsExecution(ctx: ExtensionContext, execution: TeleportExecutio
   );
 }
 
-/** Register durable linked presentation and return an idle-safe, display-only publisher. */
-export function registerTeleportOutput(pi: ExtensionAPI): (ctx: ExtensionContext, outcome: TeleportOutcome) => void {
+/** Register durable linked presentation of late outcomes. */
+export function registerTeleportOutput(pi: ExtensionAPI): void {
   const publish = (ctx: ExtensionContext, outcome: TeleportOutcome) => {
     if (!ownsExecution(ctx, outcome)) return;
     const exists = ctx.sessionManager.getBranch().some((entry) => {
@@ -39,5 +39,4 @@ export function registerTeleportOutput(pi: ExtensionAPI): (ctx: ExtensionContext
     const outcome = (message.details as { outcome?: TeleportOutcome } | undefined)?.outcome;
     if (outcome) publish(ctx, outcome);
   });
-  return publish;
 }
