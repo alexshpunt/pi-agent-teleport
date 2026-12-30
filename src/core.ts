@@ -118,7 +118,7 @@ export function removeManagedWorktree(input: { repo: string; id: string; stateDi
   const state = readState(input.stateDir);
   const resource = state.resources[input.id];
   if (!resource || resource.owner !== "pi-agent-teleport") throw new Error(`Resource ${input.id} is not owned by Teleport.`);
-  if (resource.machine !== state.machine) throw new Error("Return to the owning machine before removing this worktree.");
+  if (resource.machine !== state.machine) throw new Error(`${qualifyLocation(resource.path, resource.machine)} is a worktree of ${resource.machine ? "another machine" : "the machine where this session began"}, not of this one. Remove it there with git worktree remove.`);
   if (canonical(input.repo) !== resource.repo) throw new Error("The owning repository does not match.");
   if (!existsSync(resource.path)) {
     delete state.resources[input.id];

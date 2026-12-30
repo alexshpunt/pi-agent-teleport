@@ -33,7 +33,7 @@ test("reconciliation never prunes or removes resources belonging to another mach
   writeState(stateDir, state);
   expect(reconcileState(stateDir).resources.foreign).toEqual(state.resources.foreign);
   expect(readState(stateDir).active).toEqual(state.active);
-  expect(() => removeManagedWorktree({ repo: "/source/repo", id: "foreign", stateDir })).toThrow("owning machine");
+  expect(() => removeManagedWorktree({ repo: "/source/repo", id: "foreign", stateDir })).toThrow("/source/worktree is a worktree of the machine where this session began, not of this one.");
 });
 test("records of earlier versions for moves between machines and through a broker are dropped", () => {
   mkdirSync(resolve(".tmp"), { recursive: true });
