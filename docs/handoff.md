@@ -61,13 +61,23 @@ both session files.
 ## Session archive
 
 pi-compact keeps the history before a compaction in `<session>.archive.jsonl` next to
-the session file. Every move copies it beside the destination session file before the
-destination can take a turn: directly for a local move or restart, and in 16 MiB pieces
-over SSH for a move to another machine or back. A partial copy is never published as an
-archive, and an existing destination archive is never overwritten. A move only copies:
-the archive beside the source stays. If the copy fails, the move fails and the session
-stays where it was, because a successful move would remove the source session and leave
-its history unreachable.
+the session file. Every move brings it beside the destination session file before the
+destination can take a turn. A partial copy is never published as an archive, and an
+existing destination archive is never overwritten. If the archive cannot come along, the
+move fails and the session stays where it was, because a successful move would remove the
+source session and leave its history unreachable.
+
+For a local move or a restart, Teleport gives the archive a second name (a hard link),
+which takes no space. Between two disks it makes a copy. When the move commits, Teleport
+removes the source session and then the source archive. It first makes sure that the
+destination archive is the same file or has all its content. If not, for example because
+another Pi compacted the old session during a copy, the source archive stays and Teleport
+reports it. A move that fails or is interrupted keeps the source session and its archive.
+A Pi that still has the old session open starts a new archive at its next compaction and
+does not write into the moved one.
+
+A move to another machine or back sends the archive in 16 MiB pieces over SSH. The archive
+beside the source stays on its machine.
 
 ## Native Herdr integration
 

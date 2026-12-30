@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Take the session archive along when a session moves. pi-compact keeps the history before a compaction in `<session>.archive.jsonl` next to the session file, and a move left it behind, so `session:archive` was empty at the destination. Local moves, restarts and moves to another machine now copy it; the source copy stays. A move whose archive cannot be copied fails and leaves the session where it was. History that earlier moves left behind is not restored.
+- Take the session archive along when a session moves. pi-compact keeps the history before a compaction in `<session>.archive.jsonl` next to the session file, and a move left it behind, so `session:archive` was empty at the destination. Local moves, restarts and moves to another machine now bring it along. A local move or restart takes no space for a second copy, also not during the move, and leaves no archive in the old folder; between two disks it copies the archive and removes the old one only when the copy has all of it. A move to another machine leaves the source archive. A move whose archive cannot be copied fails and leaves the session where it was. History that earlier moves left behind is not restored.
 - Fix a local `jump` into a folder where Pi never ran, such as a worktree that `create` just made, with Pi 1.8. The move failed with `ENOENT` on the new session file, because Pi no longer creates the folder's session directory itself, and the agent stayed in its old folder. Teleport now creates the directory.
 
 ## 0.2.13 - 2026-11-24
