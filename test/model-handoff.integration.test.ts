@@ -32,7 +32,7 @@ test("local jump and return keep the selected virtual model and thinking level",
     const result = await new PiIntegrationTest({
       testName: "teleport-virtual-model", artifactsDir: testArtifactsDir(import.meta.filename), cwd: source,
       extensions: [extension, resolve("src/index.ts")], tools: ["teleport", "selected_model"], rawMode: false,
-      environment: { PI_CODING_AGENT_DIR: agent, HC_TERMINAL_ID: "", HERDR_ENV: "", HERDR_WORKSPACE_ID: "", HERDR_TAB_ID: "", HERDR_PANE_ID: "" },
+      environment: { PI_CODING_AGENT_DIR: agent },
       conversation: [call("before", "selected_model", {}), call("jump", "teleport", { action: "jump", target }), call("at-target", "selected_model", {}), call("back", "teleport", { action: "back" }), call("returned", "selected_model", {}), assistantMessage([text("Done")])],
       timeoutMs: 90_000,
     }).run("Move and return.");

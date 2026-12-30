@@ -9,7 +9,9 @@ export default function nestedTeleport(pi: ExtensionAPI) {
       description: "Exercise nested Teleport execution ownership.",
       parameters: Type.Object({}),
       async execute(_id, _params, signal, _onUpdate, ctx) {
-        const outcome = await ctx.executeTool(name === "teleport_outer" ? "teleport_inner" : "teleport", name === "teleport_inner" ? { action: "back" } : {}, { signal });
+        const target = process.env.TELEPORT_TEST_BROKEN_DESTINATION;
+        const move = target ? { action: "jump", target } : { action: "back" };
+        const outcome = await ctx.executeTool(name === "teleport_outer" ? "teleport_inner" : "teleport", name === "teleport_inner" ? move : {}, { signal });
         return outcome.result;
       },
     });

@@ -1,7 +1,7 @@
 {
   "name": "pi-agent-teleport",
-  "version": "0.2.13",
-  "description": "Move a running Pi Coding Agent session between directories, Git worktrees, and remote machines",
+  "version": "0.3.0",
+  "description": "Move a running Pi Coding Agent session between directories and Git worktrees",
   "keywords": [
     "pi-package",
     "pi",
@@ -38,15 +38,11 @@
   },
   "files": [
     "src/index.ts",
+    "src/archive.ts",
     "src/arrival-guard.ts",
     "src/core.ts",
-    "src/herdr.ts",
-    "src/process-info.ps1",
-    "src/app.ts",
-    "src/app-binary.ts",
+    "src/location.ts",
     "src/readiness.ts",
-    "src/remote.ts",
-    "src/bridge.ts",
     "src/output.ts",
     "src/folder-report.ts",
     "src/string-enum.ts",
@@ -75,9 +71,9 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.5.2",
-    "@earendil-works/pi-coding-agent": "^1.5.2",
-    "@earendil-works/pi-tui": "^1.5.2",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-tui": "^1.8.0",
     "@types/node": "latest",
     "pi-coding-agent-test": "latest",
     "typebox": "1.3.27",
