@@ -5,7 +5,7 @@ import { join, dirname, resolve } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { assistantMessage, getToolExecution, getToolExecutionDetails, getToolResultText, PiIntegrationTest, testArtifactsDir, text, toolCall } from "pi-coding-agent-test";
 
-test("a real Pi process creates a worktree when the recorded Herdr session is unavailable", async () => {
+test("a real Pi process creates a worktree", async () => {
   await mkdir(resolve(".tmp"), { recursive: true });
   const fixture = await mkdtemp(resolve(".tmp/native-create-"));
   workspaces.push(fixture);
@@ -23,7 +23,6 @@ test("a real Pi process creates a worktree when the recorded Herdr session is un
     testName: "teleport-native-create",
     artifactsDir: testArtifactsDir(import.meta.filename),
     cwd,
-    environment: { ...process.env, HC_TERMINAL_ID: "", HERDR_ENV: "1", HERDR_WORKSPACE_ID: "invalid", HERDR_TAB_ID: "invalid", HERDR_PANE_ID: "invalid", HERDR_SOCKET_PATH: "/missing/teleport-test.sock" },
     extensions: [join(dirname(import.meta.filename), "..", "src", "index.ts")],
     tools: ["teleport"],
     rawMode: false,
@@ -33,9 +32,8 @@ test("a real Pi process creates a worktree when the recorded Herdr session is un
     ],
   }).run("Create an isolated worktree");
   expect(getToolExecution(result, "create").isError).toBe(false);
-  const details = getToolExecutionDetails(getToolExecution(result, "create")) as { resource: { path: string; herdr?: unknown } };
+  const details = getToolExecutionDetails(getToolExecution(result, "create")) as { resource: { path: string } };
   expect(details.resource.path).toBe(path);
-  expect(details.resource.herdr).toBeUndefined();
   expect(getToolResultText(result, "create")).toContain(path);
   expect(execFileSync("git", ["branch", "--show-current"], { cwd: path, encoding: "utf8" }).trim()).toBe("owned");
 });
@@ -62,11 +60,11 @@ test("a real Pi process exposes stable empty teleport history", async () => {
   expect(getToolResultText(result, "history")).toBe("Teleport history is empty.\nManaged worktrees:\nnone");
 });
 
-test("a failed queued teleport starts a new agent turn", async () => {
+test("back without a previous folder is returned to the agent as an error", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "teleport-empty-history-"));
   workspaces.push(cwd);
   const result = await new PiIntegrationTest({
-    testName: "teleport-empty-history-continues",
+    testName: "teleport-empty-history",
     artifactsDir: testArtifactsDir(import.meta.filename),
     cwd,
     extensions: [join(dirname(import.meta.filename), "..", "src", "index.ts")],
@@ -74,46 +72,15 @@ test("a failed queued teleport starts a new agent turn", async () => {
     rawMode: false,
     conversation: [
       assistantMessage([toolCall({ id: "back", name: "teleport", arguments: { action: "back" } })], { stopReason: "toolUse" }),
-      assistantMessage([text("I continued after the teleport failed.")]),
+      assistantMessage([text("I continue here.")]),
     ],
   }).run("Return to the previous location");
 
-  expect(getToolExecution(result, "back").isError).toBe(false);
+  expect(getToolExecution(result, "back").isError).toBe(true);
+  expect(getToolResultText(result, "back")).toContain("Teleport history is empty.");
   expect(result.providerRequests).toHaveLength(2);
-  expect(result.terminalOutput).toContain("Teleport history is empty.");
-  const events = result.traceEvents;
-  const settled = events.findIndex((event) => event.type === "agent_settled");
-  const failure = events.findIndex((event) => event.type === "message_start" && (event.event as { message?: { customType?: string } })?.message?.customType === "pi-agent-teleport-failure");
-  expect(settled).toBeGreaterThanOrEqual(0);
-  expect(failure).toBeGreaterThan(settled);
-  expect(result.terminalOutput).not.toContain("Agent is already processing");
 });
 
-test("a real Pi process recognizes a remote destination without checking it as a local path", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "teleport-remote-requires-herdr-"));
-  workspaces.push(cwd);
-  const missing = join(cwd, "missing");
-  const result = await new PiIntegrationTest({
-    testName: "teleport-remote-requires-herdr",
-    artifactsDir: testArtifactsDir(import.meta.filename),
-    cwd,
-    environment: { ...process.env, HC_TERMINAL_ID: "", HERDR_ENV: "", HERDR_PANE_ID: "", HERDR_TAB_ID: "", HERDR_WORKSPACE_ID: "" },
-    extensions: [join(dirname(import.meta.filename), "..", "src", "index.ts")],
-    tools: ["teleport"],
-    rawMode: false,
-    conversation: [
-      assistantMessage([
-        toolCall({ id: "remote", name: "teleport", arguments: { action: "jump", target: `ssh://vps${missing}` } }),
-        toolCall({ id: "local", name: "teleport", arguments: { action: "jump", target: missing } }),
-      ], { stopReason: "toolUse" }),
-      assistantMessage([text("The source stays here because remote Teleport needs Herdr.")]),
-    ],
-  }).run("Move this session to the remote project");
-  expect(getToolExecution(result, "remote").isError).toBe(true);
-  expect(getToolExecution(result, "local").isError).toBe(true);
-  expect(getToolResultText(result, "remote")).not.toEqual(getToolResultText(result, "local"));
-  expect(result.providerRequests).toHaveLength(2);
-});
 test("a missing teleport destination is returned to the agent without ending the turn", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "teleport-missing-destination-"));
   workspaces.push(cwd);

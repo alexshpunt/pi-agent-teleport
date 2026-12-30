@@ -1,22 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { runHerdr, type HerdrContext } from "./herdr.ts";
-import { createManagedWorktree, mergeMachineResources, readState, reconcileState, removeManagedWorktree, writeState } from "./core.ts";
+import { afterEach, describe, expect, test } from "vitest";
+import { createManagedWorktree, readState, reconcileState, removeManagedWorktree, writeState } from "./core.ts";
 
-vi.mock("./herdr.ts", async (original) => ({
-  ...await original<typeof import("./herdr.ts")>(),
-  runHerdr: vi.fn(),
-  assertHerdrContext: vi.fn(),
-  isHerdrShell: vi.fn(() => true),
-}));
-
-beforeEach(() => vi.clearAllMocks());
 const fixtures: string[] = [];
 afterEach(() => fixtures.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })));
 
-const context: HerdrContext = { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1", session: "test", socketPath: "/test.sock" };
 function repo() {
   mkdirSync(resolve(".tmp"), { recursive: true });
   const directory = mkdtempSync(resolve(".tmp/core-test-"));
@@ -32,12 +22,6 @@ function repo() {
   return root;
 }
 
-test("return preserves local ownership and accepts remote updates and deletions", () => {
-  const resource = { id: "local", owner: "pi-agent-teleport" as const, kind: "git-worktree" as const, repo: "/repo", path: "/worktree", branch: "owned", createdAt: 1 };
-  const original = { local: resource, removed: { ...resource, id: "removed", machine: "vps" }, updated: { ...resource, id: "updated", machine: "vps", path: "/old" } };
-  const returned = { local: { ...resource, path: "/forged" }, updated: { ...resource, id: "updated", machine: "vps", path: "/new" } };
-  expect(mergeMachineResources(original, returned, "vps")).toEqual({ local: resource, updated: returned.updated });
-});
 test("reconciliation never prunes or removes resources belonging to another machine", () => {
   mkdirSync(resolve(".tmp"), { recursive: true });
   const stateDir = mkdtempSync(resolve(".tmp/machine-state-"));
@@ -49,29 +33,48 @@ test("reconciliation never prunes or removes resources belonging to another mach
   writeState(stateDir, state);
   expect(reconcileState(stateDir).resources.foreign).toEqual(state.resources.foreign);
   expect(readState(stateDir).active).toEqual(state.active);
-  expect(() => removeManagedWorktree({ repo: "/source/repo", id: "foreign", stateDir })).toThrow("owning machine");
+  expect(() => removeManagedWorktree({ repo: "/source/repo", id: "foreign", stateDir })).toThrow("/source/worktree is a worktree of the machine where this session began, not of this one.");
+});
+test("records of earlier versions for moves between machines and through a broker are dropped", () => {
+  mkdirSync(resolve(".tmp"), { recursive: true });
+  const stateDir = mkdtempSync(resolve(".tmp/retired-state-"));
+  fixtures.push(stateDir);
+  const history = [{ from: "/source", to: "/project", at: 1, status: "completed" }];
+  writeFileSync(join(stateDir, "state.json"), JSON.stringify({
+    version: 1, history, resources: {},
+    pendingRemote: { operationId: "move", target: "ssh://worker/project" },
+    returnRoute: { previous: "/source", socket: "socket", token: "token", operationId: "move" },
+    transition: { id: "x", phase: "prepared", from: "/project", to: "/next", sourceSession: "/a.jsonl", destinationSession: "/b.jsonl", startedAt: 1, broker: { socket: "socket" } },
+  }));
+  expect(readState(stateDir)).toEqual({ version: 1, history, resources: {} });
+  expect(reconcileState(stateDir)).toEqual({ version: 1, history, resources: {} });
+});
+test("an interrupted move in a session that arrived from another machine is recorded with this machine", () => {
+  mkdirSync(resolve(".tmp"), { recursive: true });
+  const stateDir = mkdtempSync(resolve(".tmp/interrupted-state-"));
+  fixtures.push(stateDir);
+  const sourceSession = join(stateDir, "source.jsonl");
+  writeFileSync(sourceSession, "{}\n");
+  writeState(stateDir, { version: 1, machine: "workstation", history: [], resources: {}, transition: {
+    id: "x", phase: "prepared", from: "/project", to: "/next", sourceSession, destinationSession: "/missing.jsonl", startedAt: 1,
+  } });
+  expect(reconcileState(stateDir).history).toMatchObject([{ from: "ssh://workstation/project", to: "ssh://workstation/project", status: "reconciled" }]);
 });
 describe("managed worktrees", () => {
-  test("creates a checkout at the requested relative path without contacting Herdr", () => {
+  test("creates a checkout at the requested relative path", () => {
     const root = repo();
-    const managed = createManagedWorktree({ repo: root, branch: "owned", base: "main", path: "checkouts/owned", stateDir: join(root, ".state"), herdr: context });
+    const managed = createManagedWorktree({ repo: root, branch: "owned", base: "main", path: "checkouts/owned", stateDir: join(root, ".state") });
     expect(managed.path).toBe(join(root, "checkouts", "owned"));
     expect(readState(join(root, ".state")).resources[managed.id]).toEqual(managed);
-    expect(runHerdr).not.toHaveBeenCalled();
   });
 
-  test("refuses a dirty legacy Herdr worktree and retains ownership", () => {
+  test("refuses a dirty worktree and retains ownership", () => {
     const root = repo();
     const stateDir = join(root, ".state");
     const managed = createManagedWorktree({ repo: root, branch: "owned", stateDir });
-    managed.herdr = { ...context, workspaceId: "w2", tabId: "w2:t1", paneId: "w2:p1" };
-    const state = readState(stateDir);
-    state.resources[managed.id] = managed;
-    writeState(stateDir, state);
     writeFileSync(join(managed.path, "dirty"), "keep me");
     expect(() => removeManagedWorktree({ repo: root, id: managed.id, stateDir })).toThrow();
     expect(readState(stateDir).resources[managed.id]).toEqual(managed);
-    expect(runHerdr).not.toHaveBeenCalled();
   });
 
   test("removes only a worktree with matching durable ownership", () => {

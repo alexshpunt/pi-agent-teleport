@@ -3,7 +3,10 @@ import { Text } from "@earendil-works/pi-tui";
 
 /** Actual leaf execution and its visible root, captured from Pi execution events. */
 export type TeleportExecution = { sessionId: string; toolCallId: string; parentToolCallId?: string };
-/** Display data is separate from the full continuation delivered to the model. */
+/**
+ * Display data is separate from the full continuation delivered to the model. Only sessions of earlier
+ * versions have "uncertain" outcomes: of moves to another machine that got no confirmation.
+ */
 export type TeleportOutcome = TeleportExecution & { status: "completed" | "failed" | "uncertain"; text: string };
 export const OUTCOME_TYPE = "pi-agent-teleport-outcome";
 
@@ -14,8 +17,8 @@ export function ownsExecution(ctx: ExtensionContext, execution: TeleportExecutio
   );
 }
 
-/** Register durable linked presentation and return an idle-safe, display-only publisher. */
-export function registerTeleportOutput(pi: ExtensionAPI): (ctx: ExtensionContext, outcome: TeleportOutcome) => void {
+/** Register durable linked presentation of late outcomes. */
+export function registerTeleportOutput(pi: ExtensionAPI): void {
   const publish = (ctx: ExtensionContext, outcome: TeleportOutcome) => {
     if (!ownsExecution(ctx, outcome)) return;
     const exists = ctx.sessionManager.getBranch().some((entry) => {
@@ -39,5 +42,4 @@ export function registerTeleportOutput(pi: ExtensionAPI): (ctx: ExtensionContext
     const outcome = (message.details as { outcome?: TeleportOutcome } | undefined)?.outcome;
     if (outcome) publish(ctx, outcome);
   });
-  return publish;
 }
