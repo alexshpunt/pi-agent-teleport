@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { qualifyLocation } from "./location.ts";
 
 export const STATE_VERSION = 1 as const;
 export type Location = { cwd: string; sessionFile: string };
@@ -55,7 +56,7 @@ export function reconcileState(dir: string): TeleportState {
         : destinationExists
           ? { cwd: t.to, sessionFile: t.destinationSession }
           : undefined;
-    state.history.push({ from: t.from, to: state.active?.cwd ?? t.to, at: Date.now(), status: "reconciled" });
+    state.history.push({ from: qualifyLocation(t.from, state.machine), to: qualifyLocation(state.active?.cwd ?? t.to, state.machine), at: Date.now(), status: "reconciled" });
     delete state.transition;
   }
   if (state.active && !state.active.cwd.startsWith("ssh://") && !existsSync(state.active.sessionFile)) delete state.active;

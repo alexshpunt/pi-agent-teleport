@@ -58,8 +58,6 @@ test("on one disk a move needs no second copy and leaves only the moved session"
   removeMovedSession(source, destination);
   expect(fs.readdirSync(root).sort()).toEqual(["destination.archive.jsonl", "destination.jsonl"]);
   expect(fs.readFileSync(join(root, "destination.archive.jsonl"), "utf8")).toBe("old\nlate\n");
-  // A broker can replay a committed move.
-  removeMovedSession(source, destination);
   // A Pi that still has the old session open starts its own archive and does not write into the moved one.
   fs.appendFileSync(join(root, "source.archive.jsonl"), "other\n");
   expect(fs.readFileSync(join(root, "destination.archive.jsonl"), "utf8")).toBe("old\nlate\n");

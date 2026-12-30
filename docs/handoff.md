@@ -93,8 +93,12 @@ drops missing sessions and resources.
 
 Versions up to 0.2.13 also moved sessions between machines through Herdr. Their sessions
 still open. Teleport ignores the records of an unfinished move to another machine and of a
-return route, and removes them at the next write of the state. The state of a session that arrived from another machine names this machine: its history has locations
-such as `ssh://workstation/src/project`, and those of this machine still work with `back`.
+return route, and removes them at the next write of the state.
+
+The state of a session that arrived from another machine names this machine: its history has
+locations such as `ssh://workstation/src/project`, and those of this machine still work with `back`.
+A location without a machine name is on the machine where the session began. `back` refuses it,
+also when this machine has a folder with the same path.
 Worktrees of other machines stay recorded and must be removed there.
 
 An earlier version left an unconfirmed move to another machine for inspection. The

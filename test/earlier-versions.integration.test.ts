@@ -52,3 +52,13 @@ test("a session that came from another machine returns to a folder of this one",
   expect(pi.sessionIn(pi.there)).toBeDefined();
   expect(pi.sessionIn(pi.here)).toBeUndefined();
 }, 90_000);
+
+test("back does not take a folder of the machine where the session began for one of this machine", async () => {
+  const { pi, session } = await reopenWith(({ here, session }) => ({
+    machine: "workstation", active: { cwd: here, sessionFile: session },
+    history: [{ from: join(dirname(here), "there"), to: `ssh://workstation${here}`, at: 1, status: "completed" }],
+  }));
+  await pi.turn("back", 1);
+  expect(pi.sessions()).toEqual([session]);
+  expect(readFileSync(session, "utf8")).toContain(`${pi.there} is a folder of the machine where this session began, not of this one.`);
+}, 90_000);

@@ -11,7 +11,7 @@ import { createManagedWorktree, readState, reconcileState, removeManagedWorktree
 import { preflightSession, writeReadiness, type ModelIdentity } from "./readiness.ts";
 import { clearedFolderReport, folderReport, writeFolderReport } from "./folder-report.ts";
 import { StringEnum } from "./string-enum.ts";
-import { agentDirectory, localTarget, qualifyLocation } from "./location.ts";
+import { agentDirectory, localTarget, qualifyLocation, recordedTarget } from "./location.ts";
 
 const extensionFile = fileURLToPath(import.meta.url);
 
@@ -91,9 +91,9 @@ export default function teleport(pi: ExtensionAPI) {
     finally { ctx.ui.setStatus("teleport-check", undefined); }
   }
 
-  async function jump(ctx: ExtensionCommandContext, rawTarget: string, execution: TeleportExecution) {
+  async function move(ctx: ExtensionCommandContext, folder: string, execution: TeleportExecution) {
     const sourceCwd = ctx.cwd;
-    const target = realpathSync(localTarget(rawTarget, ctx.cwd, readState(dir).machine));
+    const target = realpathSync(folder);
     const expectedModel = selectedModel(ctx);
     // In-process replacement disposes this session before the destination starts. Prove the destination starts first.
     await checkDestination(ctx, target);
@@ -155,7 +155,7 @@ export default function teleport(pi: ExtensionAPI) {
     if (result.cancelled || !started) { removeSessionCopy(destination); state = readState(dir); delete state.transition; writeState(dir, state); throw new Error("Teleport was cancelled."); }
   }
 
-  type PendingOperation = { action: "jump" | "back"; target?: string; execution: TeleportExecution };
+  type PendingOperation = { target: string; execution: TeleportExecution };
   const pending = new Map<string, PendingOperation>();
   let queuedToken: string | undefined;
   let stoppingForMove = false;
@@ -198,15 +198,7 @@ export default function teleport(pi: ExtensionAPI) {
       pending.delete(token);
       if (!operation || !ownsExecution(ctx, operation.execution)) return;
       try {
-        if (operation.action === "jump") {
-          if (!operation.target) throw new Error("A target directory is required.");
-          await jump(ctx, operation.target, operation.execution);
-        } else {
-          const state = readState(dir);
-          const previous = state.history.at(-1)?.from;
-          if (!previous) throw new Error("Teleport history is empty.");
-          await jump(ctx, previous, operation.execution);
-        }
+        await move(ctx, operation.target, operation.execution);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         notify(ctx, message, "error");
@@ -259,13 +251,13 @@ export default function teleport(pi: ExtensionAPI) {
       const state = readState(dir);
       const destination = params.action === "jump" ? params.target : state.history.at(-1)?.from;
       if (!destination) throw new Error(params.action === "jump" ? "A target directory is required." : "Teleport history is empty.");
-      const target = localTarget(destination, ctx.cwd, state.machine);
+      const target = (params.action === "jump" ? localTarget : recordedTarget)(destination, ctx.cwd, state.machine);
       if (!existsSync(target)) throw new Error(`Directory does not exist: ${target}. Find the correct directory and retry teleport.`);
       if (pending.size) throw new Error("A Teleport move is already queued. Wait for it to finish.");
       const token = randomUUID();
       const execution = executions.get(id);
       if (!execution || !ownsExecution(ctx, execution)) throw new Error("Teleport requires its originating execution on the active session branch.");
-      pending.set(token, { action: params.action, target: params.target, execution });
+      pending.set(token, { target, execution });
       queuedToken = token;
       return {
         content: [{ type: "text" as const, text: `✦ Agent teleport queued: ${qualifyLocation(ctx.cwd, state.machine)} → ${qualifyLocation(target, state.machine)}` }],

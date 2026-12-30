@@ -11,7 +11,7 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) awai
 
 /** A real RPC Pi with Teleport, whose local model moves when the prompt says so. */
 export function startPi(onSwitch?: "cancel" | "kill", resume?: { root: string; session: string }) {
-  const root = resume?.root ?? realpathSync(mkdtempSync(join(tmpdir(), "teleport-archive-")));
+  const root = resume?.root ?? realpathSync(mkdtempSync(join(tmpdir(), "teleport-rpc-")));
   if (!resume) cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const agent = join(root, "agent");
   const here = join(root, "here");

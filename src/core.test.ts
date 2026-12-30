@@ -49,6 +49,17 @@ test("records of earlier versions for moves between machines and through a broke
   expect(readState(stateDir)).toEqual({ version: 1, history, resources: {} });
   expect(reconcileState(stateDir)).toEqual({ version: 1, history, resources: {} });
 });
+test("an interrupted move in a session that arrived from another machine is recorded with this machine", () => {
+  mkdirSync(resolve(".tmp"), { recursive: true });
+  const stateDir = mkdtempSync(resolve(".tmp/interrupted-state-"));
+  fixtures.push(stateDir);
+  const sourceSession = join(stateDir, "source.jsonl");
+  writeFileSync(sourceSession, "{}\n");
+  writeState(stateDir, { version: 1, machine: "workstation", history: [], resources: {}, transition: {
+    id: "x", phase: "prepared", from: "/project", to: "/next", sourceSession, destinationSession: "/missing.jsonl", startedAt: 1,
+  } });
+  expect(reconcileState(stateDir).history).toMatchObject([{ from: "ssh://workstation/project", to: "ssh://workstation/project", status: "reconciled" }]);
+});
 describe("managed worktrees", () => {
   test("creates a checkout at the requested relative path", () => {
     const root = repo();

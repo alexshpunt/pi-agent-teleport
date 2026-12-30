@@ -1,5 +1,3 @@
-import { execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { join, resolve } from "node:path";
@@ -25,12 +23,10 @@ describe("preflight arguments", () => {
 
 describe("destination check", () => {
   let dir: string;
-  let receipt: string;
   beforeEach(() => {
     vi.resetAllMocks();
     mkdirSync(resolve(".tmp"), { recursive: true });
     dir = mkdtempSync(resolve(".tmp/readiness-"));
-    receipt = join(dir, "ready.json");
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
   test("preflight starts in the destination directory", async () => {

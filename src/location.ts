@@ -19,6 +19,16 @@ export function localTarget(value: string, cwd: string, machine?: string): strin
   return /^\/[A-Za-z]:\//.test(path) ? win32.normalize(path.slice(1)).replaceAll("\\", "/") : posix.resolve("/", path);
 }
 
+/**
+ * Resolve a folder that the history names. Moves on a machine that a session arrived on record the
+ * machine, so a location without one belongs to the machine where the session began, even when this
+ * machine has a folder with the same path.
+ */
+export function recordedTarget(location: string, cwd: string, machine?: string): string {
+  if (machine && !location.includes("://")) throw new Error(`${location} is a folder of the machine where this session began, not of this one. Teleport moves sessions only between local folders. The session stays in ${cwd}.`);
+  return localTarget(location, cwd, machine);
+}
+
 /** Name a location as the history of a session that arrived from another machine does. */
 export function qualifyLocation(path: string, machine?: string): string {
   if (!machine) return path;

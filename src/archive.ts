@@ -3,7 +3,7 @@
  * session file, so every move to a new session file has to take it along. An archive appears at the
  * destination only when it is complete. A move removes the source archive after its commit.
  */
-import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { syncDirectory } from "./core.ts";
 
