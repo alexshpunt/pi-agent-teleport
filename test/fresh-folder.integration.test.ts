@@ -28,7 +28,7 @@ function run(name: string, input: { source: string; agent: string }, conversatio
   return new PiIntegrationTest({
     testName: name, artifactsDir: testArtifactsDir(import.meta.filename), cwd: input.source,
     extensions: [resolve("src/index.ts")], tools: ["teleport", "bash"], rawMode: false,
-    environment: { PI_CODING_AGENT_DIR: input.agent, HC_TERMINAL_ID: "", HERDR_ENV: "", HERDR_PANE_ID: "", HERDR_TAB_ID: "", HERDR_WORKSPACE_ID: "" },
+    environment: { PI_CODING_AGENT_DIR: input.agent },
     conversation, timeoutMs: 40_000,
   }).run("Move to the new folder and continue.");
 }

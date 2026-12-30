@@ -3,7 +3,10 @@ import { Text } from "@earendil-works/pi-tui";
 
 /** Actual leaf execution and its visible root, captured from Pi execution events. */
 export type TeleportExecution = { sessionId: string; toolCallId: string; parentToolCallId?: string };
-/** Display data is separate from the full continuation delivered to the model. */
+/**
+ * Display data is separate from the full continuation delivered to the model. Only sessions of earlier
+ * versions have "uncertain" outcomes: of moves to another machine that got no confirmation.
+ */
 export type TeleportOutcome = TeleportExecution & { status: "completed" | "failed" | "uncertain"; text: string };
 export const OUTCOME_TYPE = "pi-agent-teleport-outcome";
 

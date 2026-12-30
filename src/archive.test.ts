@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { placeArchive, readArchiveChunk, removeMovedSession, removeSessionCopy, writeArchiveChunk } from "./archive.ts";
+import { placeArchive, removeMovedSession, removeSessionCopy } from "./archive.ts";
 
 vi.mock("node:fs", async (original) => {
   const actual = await original<typeof import("node:fs")>();
@@ -20,7 +20,6 @@ afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 test("a session without an archive gets none", () => {
   placeArchive(source, destination);
-  expect(readArchiveChunk(source, 0)).toBeNull();
   expect(fs.readdirSync(root)).toEqual([]);
 });
 
@@ -32,19 +31,10 @@ test("a copy that stops halfway leaves nothing that reads as an archive", () => 
   expect(fs.readdirSync(root)).toEqual(["source.archive.jsonl"]);
 });
 
-test("a transferred archive appears only with its last chunk", () => {
-  fs.writeFileSync(join(root, "source.archive.jsonl"), "one\ntwo\n");
-  writeArchiveChunk(destination, 0, readArchiveChunk(source, 0, 5)!);
-  expect(fs.existsSync(join(root, "destination.archive.jsonl"))).toBe(false);
-  writeArchiveChunk(destination, 5, readArchiveChunk(source, 5, 5)!);
-  expect(fs.readFileSync(join(root, "destination.archive.jsonl"), "utf8")).toBe("one\ntwo\n");
-});
-
 test("an archive that is already at the destination is never overwritten", () => {
   fs.writeFileSync(join(root, "source.archive.jsonl"), "new\n");
   fs.writeFileSync(join(root, "destination.archive.jsonl"), "kept\n");
   expect(() => placeArchive(source, destination)).toThrow();
-  expect(() => writeArchiveChunk(destination, 0, readArchiveChunk(source, 0)!)).toThrow();
   expect(fs.readFileSync(join(root, "destination.archive.jsonl"), "utf8")).toBe("kept\n");
 });
 

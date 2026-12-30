@@ -4,12 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createEventBus, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import teleport from "./index.ts";
 import { readState, writeState } from "./core.ts";
-import { getHerdrContext } from "./herdr.ts";
-import { probeRemote, remoteMachine, startRemoteMove, UnknownRemoteOutcome } from "./remote.ts";
 import { preflightSession } from "./readiness.ts";
 
-vi.mock("./herdr.ts", async (original) => ({ ...await original<typeof import("./herdr.ts")>(), getHerdrContext: vi.fn(), assertHerdrContext: vi.fn() }));
-vi.mock("./remote.ts", async (original) => ({ ...await original<typeof import("./remote.ts")>(), probeRemote: vi.fn(), remoteMachine: vi.fn(), startRemoteMove: vi.fn() }));
 vi.mock("./readiness.ts", async (original) => ({ ...await original<typeof import("./readiness.ts")>(), preflightSession: vi.fn() }));
 let root: string;
 beforeEach(() => { vi.resetAllMocks(); mkdirSync(resolve(".tmp"), { recursive: true }); root = mkdtempSync(resolve(".tmp/deferred-")); vi.stubEnv("PI_CODING_AGENT_DIR", join(root, "agent")); });
@@ -58,68 +54,7 @@ async function fixture() {
   return { ctx, file, entries, messages, queue, tool: tool!, events, command: () => command, stateDir: join(root, "agent", "teleport", header.id) };
 }
 
-test.each(["jump", "back"] as const)("managed RPC refuses a local %s before queueing", async (action) => {
-  vi.stubEnv("PI_HERDR_RPC_OWNER", String(process.ppid));
-  const f = await fixture();
-  const target = join(root, "target");
-  mkdirSync(target);
-  if (action === "back") {
-    const state = readState(f.stateDir);
-    state.history.push({ from: target, to: root, at: 1, status: "completed" });
-    writeState(f.stateDir, state);
-  }
-  await f.events.get("tool_execution_start")!({ toolCallId: "root", toolName: "teleport" }, f.ctx);
-  await expect(f.tool.execute("root", { action, ...(action === "jump" ? { target } : {}) }, undefined, undefined, f.ctx as any)).rejects.toThrow(target);
-  await f.events.get("agent_settled")!({}, f.ctx);
-  expect(f.command()).toBe("");
-  expect(f.messages).toHaveLength(0);
-  expect(f.ctx.switchSession).not.toHaveBeenCalled();
-  expect(vi.mocked(preflightSession)).not.toHaveBeenCalled();
-});
-
-test("managed RPC preserves a recorded remote return route", async () => {
-  vi.stubEnv("PI_HERDR_RPC_OWNER", String(process.ppid));
-  const f = await fixture();
-  const previous = join(root, "previous");
-  const state = readState(f.stateDir);
-  state.history.push({ from: previous, to: root, at: 1, status: "completed" });
-  state.returnRoute = { previous, socket: "socket", token: "token", operationId: "operation" };
-  writeState(f.stateDir, state);
-  await f.events.get("tool_execution_start")!({ toolCallId: "root", toolName: "teleport" }, f.ctx);
-  const receipt = await f.tool.execute("root", { action: "back" }, undefined, undefined, f.ctx as any);
-  expect(receipt).toMatchObject({ terminate: true, details: { action: "back" } });
-});
-
-test.each(["tui", "unowned"] as const)("local moves remain available in %s sessions", async (kind) => {
-  vi.stubEnv("PI_HERDR_RPC_OWNER", String(kind === "tui" ? process.ppid : process.ppid + 1));
-  vi.stubEnv("PI_HERDR_TELEPORT_SOCKET", join(root, "inherited.sock"));
-  vi.stubEnv("PI_HERDR_TELEPORT_TOKEN", "inherited-token");
-  const f = await fixture();
-  if (kind === "tui") f.ctx.mode = "interactive";
-  const target = join(root, "target");
-  mkdirSync(target);
-  await f.queue(target);
-  expect(f.ctx.switchSession).toHaveBeenCalledOnce();
-});
-
-test.each([true, false])("an uncertain remote outcome keeps its fence and does not wake a competing model (%s)", async (uncertain) => {
-  vi.stubEnv("PI_HERDR_RPC_OWNER", String(process.ppid));
-  vi.mocked(getHerdrContext).mockReturnValue({ paneId: "pane", workspaceId: "workspace", tabId: "tab", session: "test" });
-  vi.mocked(remoteMachine).mockReturnValue({ machine: "worker", remoteSession: "worker-session" });
-  vi.mocked(probeRemote).mockReturnValue({ fingerprint: "same", worker: "/remote/bridge.ts", agentDir: "/remote/agent", platform: "linux", version: "1.3.0", command: ["/usr/bin/node", "/remote/pi.js"], core: { backend: "app", session: "worker-session", workspaceId: "", tabId: "", paneId: "" } });
-  vi.mocked(startRemoteMove).mockRejectedValue(uncertain ? new UnknownRemoteOutcome("Inspect the commit receipt.") : new Error("Destination refused readiness."));
-  const f = await fixture();
-  await f.queue("ssh://worker/target");
-  expect(readFileSync(f.file, "utf8")).toContain("owned-session");
-  expect(f.ctx.shutdown).not.toHaveBeenCalled();
-  expect(!!readState(f.stateDir).pendingRemote).toBe(uncertain);
-  expect(f.messages).toHaveLength(uncertain ? 0 : 1);
-  expect(f.entries.at(-1).data).toMatchObject({ sessionId: "owned-session", toolCallId: "root", parentToolCallId: "root", status: uncertain ? "uncertain" : "failed" });
-  expect(vi.mocked(startRemoteMove).mock.calls[0][0].execution).toEqual({ sessionId: "owned-session", toolCallId: "root", parentToolCallId: "root" });
-});
-
-test("a local move in Herdr preflights and switches in the existing terminal", async () => {
-  vi.mocked(getHerdrContext).mockReturnValue({ paneId: "pane", workspaceId: "workspace", tabId: "tab", session: "test" });
+test("a move checks the destination and switches in the same process", async () => {
   const f = await fixture();
   const target = join(root, "target");
   mkdirSync(target);
@@ -129,6 +64,23 @@ test("a local move in Herdr preflights and switches in the existing terminal", a
   expect(f.ctx.shutdown).not.toHaveBeenCalled();
   expect(readFileSync(f.file, "utf8")).toContain("owned-session");
 });
+
+test.each(["jump", "back"] as const)("%s to another machine is refused before anything is queued", async (action) => {
+  const f = await fixture();
+  const target = "ssh://worker/project";
+  if (action === "back") {
+    const state = readState(f.stateDir);
+    state.history.push({ from: target, to: root, at: 1, status: "completed" });
+    writeState(f.stateDir, state);
+  }
+  await f.events.get("tool_execution_start")!({ toolCallId: "root", toolName: "teleport" }, f.ctx);
+  await expect(f.tool.execute("root", { action, ...(action === "jump" ? { target } : {}) }, undefined, undefined, f.ctx as any)).rejects.toThrow(`${target} is not a folder on this machine`);
+  await f.events.get("agent_settled")!({}, f.ctx);
+  expect(f.command()).toBe("");
+  expect(f.messages).toHaveLength(0);
+  expect(f.ctx.switchSession).not.toHaveBeenCalled();
+});
+
 test("a cancelled local move restores the process working directory", async () => {
   const f = await fixture();
   const target = join(root, "target");

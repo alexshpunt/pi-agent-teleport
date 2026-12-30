@@ -27,7 +27,7 @@ test("a real Pi startup refuses a fallback model before the handoff can commit",
   } }));
   const receipt = join(root, "receipt.json");
   const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1", PI_TELEPORT_PREFLIGHT: receipt, PI_TELEPORT_EXPECTED_MODEL: JSON.stringify({ provider: "missing-provider", id: "source-model", thinkingLevel: "off" }) };
-  for (const key of Object.keys(env)) if (key.startsWith("HC_") || key.startsWith("HERDR_") || key === "PI_TELEPORT_HANDOFF" || key === "PI_TELEPORT_CONTINUATION") delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith("PI_TELEPORT_")) delete env[key];
   delete env.TELEPORT_TEST_MISSING_KEY;
   const child = spawn(process.execPath, [cli, "--mode", "rpc", "--session", session], { cwd: root, env, stdio: ["pipe", "ignore", "pipe"] });
   let stderr = "";

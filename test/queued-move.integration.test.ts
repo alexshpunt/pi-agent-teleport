@@ -17,7 +17,7 @@ test("a pending move lets Pi deliver the full user queue at the source", async (
       testName: "queued-move", artifactsDir: testArtifactsDir(import.meta.filename), cwd: source,
       extensions: [resolve("src/index.ts"), resolve("test/fixtures/queued-instructions.ts")],
       tools: ["teleport", "bash"], rawMode: false,
-      environment: { PI_CODING_AGENT_DIR: agent, HERDR_ENV: "", HERDR_PANE_ID: "", HERDR_TAB_ID: "", HERDR_WORKSPACE_ID: "" },
+      environment: { PI_CODING_AGENT_DIR: agent },
       conversation: [
         assistantMessage([
           toolCall({ id: "jump", name: "teleport", arguments: { action: "jump", target } }),
