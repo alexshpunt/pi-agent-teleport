@@ -873,7 +873,7 @@ export default function teleport(pi: ExtensionAPI) {
     const state = reconcileState(dir);
     const file = ctx.sessionManager.getSessionFile();
     if (file) {
-      state.active = { cwd: ctx.cwd, sessionFile: file, ...(getHerdrContext() ? { herdr: getHerdrContext() } : {}) };
+      state.active = { cwd: ctx.cwd, sessionFile: file };
       writeState(dir, state);
     }
     if (handoffFile) {
